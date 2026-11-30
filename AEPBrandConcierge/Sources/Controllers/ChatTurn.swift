@@ -94,7 +94,7 @@ final class ChatTurn {
     private var ceilingDeadline: DispatchWorkItem?
 
     init(placeholderId: UUID,
-         transcriptTurnId: UUID = UUID(),
+         transcriptTurnId: UUID,
          kind: TurnKind,
          allowsBackgroundRecovery: Bool = true,
          outcome: ((ConciergeError?) -> Void)? = nil) {

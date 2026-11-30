@@ -1062,11 +1062,11 @@ final class ChatController: ObservableObject {
     }
 
     private func appendElements(_ plan: ResponseElementPlan, payload: ConversationPayload, sessionId: String?,
-                                promptSuggestions: [String], transcriptTurnId: UUID? = nil) {
+                                promptSuggestions: [String], transcriptTurnId: UUID) {
         let newMessages = plan.makeMessages(nativeCards: nativeCards, payload: payload, sessionId: sessionId,
                                             promptSuggestions: promptSuggestions)
         if !newMessages.isEmpty {
-            messages.append(contentsOf: transcriptTurnId.map { id in newMessages.map { $0.inTurn(id) } } ?? newMessages)
+            messages.append(contentsOf: newMessages.map { $0.inTurn(transcriptTurnId) })
         }
         if let event = plan.cardsRenderedEvent { dispatchTrackingEvent(event) }
     }
@@ -1076,7 +1076,8 @@ final class ChatController: ObservableObject {
                                   payload: ConversationPayload, sessionId: String? = nil,
                                   promptSuggestions: [String] = []) {
         let plan = ResponseElementResolver.resolve(elements, turnId: turnId, nativeCards: nativeCards)
-        appendElements(plan, payload: payload, sessionId: sessionId, promptSuggestions: promptSuggestions)
+        appendElements(plan, payload: payload, sessionId: sessionId, promptSuggestions: promptSuggestions,
+                       transcriptTurnId: turnId)
     }
     #endif
 }

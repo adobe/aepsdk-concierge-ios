@@ -1045,7 +1045,7 @@ final class ChatControllerTests: XCTestCase {
     }
 
     func test_backgroundRecoveryEligibility_excludesNonTransportErrors_andAllowsOneTransportRetry() {
-        let turn = ChatTurn(placeholderId: UUID(), kind: .typed)
+        let turn = ChatTurn(placeholderId: UUID(), transcriptTurnId: UUID(), kind: .typed)
         turn.noteAppBackgrounded()
 
         XCTAssertFalse(turn.reserveBackgroundRecovery(for: .invalidResponseData))
