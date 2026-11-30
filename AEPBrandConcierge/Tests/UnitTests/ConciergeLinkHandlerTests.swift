@@ -389,86 +389,32 @@ final class ConciergeLinkHandlerTests: XCTestCase {
     }
 
     @MainActor
-    func testWebView_tappedHttpsLink_triesNativeAppThenAllowsOnlyUnclaimedNavigation() {
+    func testWebView_httpsNavigationsAllowedWithoutSDKAppHandoff() {
         let destination = URL(string: "https://maps.google.com/maps?q=arena")!
-        for appAccepted in [true, false] {
-            var routingOrder: [String] = []
-            ConciergeLinkHandler.urlOpener = { openedURL, options, completion in
-                XCTAssertEqual(openedURL, destination)
-                XCTAssertEqual(options[.universalLinksOnly] as? Bool, true)
-                routingOrder.append("native app")
-                completion?(appAccepted)
-            }
-
-            let wrapper = ConciergeWebView(
-                url: URL(string: "about:blank")!,
-                currentURLString: .constant("about:blank"),
-                isLoading: .constant(false),
-                onOpenDeepLink: { _ in XCTFail("An HTTPS link must not open a browser") }
-            )
-            let finished = expectation(description: "Navigation policy after native-app result")
-            wrapper.makeCoordinator().webView(
-                WKWebView(),
-                decidePolicyFor: TestWebNavigationAction(
-                    url: destination, type: .linkActivated, targetFrame: TestFrameInfo(isMainFrame: true)
-                )
-            ) { policy in
-                routingOrder.append("navigation policy")
-                XCTAssertEqual(policy, appAccepted ? .cancel : .allow)
-                finished.fulfill()
-            }
-            waitForExpectations(timeout: 1)
-            XCTAssertEqual(routingOrder, ["native app", "navigation policy"])
+        ConciergeLinkHandler.urlOpener = { _, _, _ in
+            XCTFail("WebView links must not probe installed apps")
         }
-    }
-
-    @MainActor
-    func testWebView_tappedHttpsLink_probesNativeAppOnlyForMainFrameNavigations() {
-        let destination = URL(string: "https://maps.google.com/maps?q=arena")!
-        let cases: [(name: String, frame: WKFrameInfo?, expectsProbe: Bool)] = [
-            ("main frame", TestFrameInfo(isMainFrame: true), true),
-            ("new window", nil, false),
-            ("subframe", TestFrameInfo(isMainFrame: false), false)
+        let cases: [(name: String, type: WKNavigationType, frame: Bool?)] = [
+            ("main-frame link", .linkActivated, true),
+            ("subframe link", .linkActivated, false),
+            ("new-window link", .linkActivated, nil),
+            ("redirect", .other, true)
         ]
         for testCase in cases {
-            var probes = 0
-            ConciergeLinkHandler.urlOpener = { _, _, completion in
-                probes += 1
-                completion?(false)
-            }
-            let wrapper = ConciergeWebView(
-                url: URL(string: "about:blank")!,
-                currentURLString: .constant("about:blank"),
-                isLoading: .constant(false),
-                onOpenDeepLink: { _ in XCTFail("HTTPS links must not reach the system handler") }
+            let shouldLoad = ConciergeWebView.Coordinator.shouldLoad(
+                destination, navigationType: testCase.type, sourceIsMainFrame: true,
+                targetIsMainFrame: testCase.frame,
+                requestExternalOpen: { _ in XCTFail("HTTPS links must not request an SDK app handoff") }
             )
-            let finished = expectation(description: testCase.name)
-            wrapper.makeCoordinator().webView(
-                WKWebView(),
-                decidePolicyFor: TestWebNavigationAction(
-                    url: destination, type: .linkActivated, targetFrame: testCase.frame
-                )
-            ) { policy in
-                XCTAssertEqual(policy, .allow, testCase.name)
-                finished.fulfill()
-            }
-            waitForExpectations(timeout: 1)
-            XCTAssertEqual(probes, testCase.expectsProbe ? 1 : 0, testCase.name)
+            XCTAssertTrue(shouldLoad, testCase.name)
         }
     }
 
     @MainActor
-    func testWebView_automaticNavigationsAndTappedHttp_stayInWebViewWithoutNativeAppProbe() {
+    func testWebView_webNavigationsAllowedWithoutSDKAppProbe() {
         ConciergeLinkHandler.urlOpener = { _, _, _ in
-            XCTFail("Only tapped HTTPS links may probe installed apps")
+            XCTFail("WebView navigations must not probe installed apps")
         }
-        let wrapper = ConciergeWebView(
-            url: URL(string: "about:blank")!,
-            currentURLString: .constant("about:blank"),
-            isLoading: .constant(false),
-            onOpenDeepLink: { _ in XCTFail("Web navigations must stay in the WebView") }
-        )
-        let coordinator = wrapper.makeCoordinator()
         let cases: [(String, WKNavigationType)] = [
             ("https://maps.google.com/redirect", .other),
             ("https://example.com/form", .formSubmitted),
@@ -478,15 +424,12 @@ final class ConciergeLinkHandlerTests: XCTestCase {
             ("about:blank", .other)
         ]
         for (urlString, type) in cases {
-            var completed = false
-            coordinator.webView(
-                WKWebView(),
-                decidePolicyFor: TestWebNavigationAction(url: URL(string: urlString)!, type: type)
-            ) { policy in
-                XCTAssertEqual(policy, .allow, urlString)
-                completed = true
-            }
-            XCTAssertTrue(completed, "Web navigation should not wait for an app probe")
+            let shouldLoad = ConciergeWebView.Coordinator.shouldLoad(
+                URL(string: urlString)!, navigationType: type, sourceIsMainFrame: true,
+                targetIsMainFrame: true,
+                requestExternalOpen: { _ in XCTFail("Web navigations must not request an SDK app handoff") }
+            )
+            XCTAssertTrue(shouldLoad, urlString)
         }
     }
 
@@ -495,51 +438,157 @@ final class ConciergeLinkHandlerTests: XCTestCase {
         ConciergeLinkHandler.urlOpener = { _, _, _ in
             XCTFail("Blocked links must not probe installed apps")
         }
-        let wrapper = ConciergeWebView(
-            url: URL(string: "about:blank")!,
-            currentURLString: .constant("about:blank"),
-            isLoading: .constant(false),
-            onOpenDeepLink: { _ in XCTFail("Blocked links must not reach the system") }
-        )
-        let coordinator = wrapper.makeCoordinator()
         for scheme in ["intent", "InTeNt", "javascript", "file", "content", "data"] {
             for type: WKNavigationType in [.linkActivated, .other] {
-                var completed = false
-                coordinator.webView(
-                    WKWebView(),
-                    decidePolicyFor: TestWebNavigationAction(url: URL(string: "\(scheme):example")!, type: type)
-                ) { policy in
-                    XCTAssertEqual(policy, .cancel)
-                    completed = true
-                }
-                XCTAssertTrue(completed)
+                let shouldLoad = ConciergeWebView.Coordinator.shouldLoad(
+                    URL(string: "\(scheme):example")!, navigationType: type, sourceIsMainFrame: true,
+                    targetIsMainFrame: true,
+                    requestExternalOpen: { _ in XCTFail("Blocked links must not request an app handoff") }
+                )
+                XCTAssertFalse(shouldLoad, scheme)
             }
         }
     }
 
     @MainActor
-    func testWebView_customScheme_isForwardedToSystemAndCancelled() {
-        let destination = URL(string: "myapp://directions")!
-        var systemURL: URL?
+    func testWebView_mainFrameNonWebLinkActivations_requestConfirmationAndCancel() {
+        let destinations = [
+            URL(string: "myapp://directions")!,
+            URL(string: "mailto:user@example.com")!,
+            URL(string: "tel:+15555550100")!,
+            URL(string: "sms:+15555550100")!
+        ]
+        var requestedURLs: [URL] = []
         ConciergeLinkHandler.urlOpener = { _, _, _ in
             XCTFail("Custom schemes should not probe universal links")
         }
+        for destination in destinations {
+            let shouldLoad = ConciergeWebView.Coordinator.shouldLoad(
+                destination, navigationType: .linkActivated, sourceIsMainFrame: true,
+                targetIsMainFrame: true, requestExternalOpen: { requestedURLs.append($0) }
+            )
+            XCTAssertFalse(shouldLoad, destination.absoluteString)
+        }
+        XCTAssertEqual(requestedURLs, destinations)
+    }
+
+    @MainActor
+    func testWebView_nonWebSchemes_cancelAutomaticSubframeAndNewWindowNavigations() {
+        ConciergeLinkHandler.urlOpener = { _, _, _ in
+            XCTFail("Non-web schemes should not probe universal links")
+        }
+        let cases: [(name: String, type: WKNavigationType, source: Bool, target: Bool?)] = [
+            ("automatic redirect", .other, true, true),
+            ("form submission", .formSubmitted, true, true),
+            ("subframe redirect", .other, false, false),
+            ("subframe link", .linkActivated, false, false),
+            ("subframe targeting main frame", .linkActivated, false, true),
+            ("new window link", .linkActivated, true, nil),
+            ("new window redirect", .other, true, nil)
+        ]
+        for urlString in ["myapp://directions", "mailto:user@example.com", "tel:+15555550100"] {
+            for testCase in cases {
+                let shouldLoad = ConciergeWebView.Coordinator.shouldLoad(
+                    URL(string: urlString)!, navigationType: testCase.type,
+                    sourceIsMainFrame: testCase.source, targetIsMainFrame: testCase.target,
+                    requestExternalOpen: { _ in XCTFail("Untrusted navigations must not request an app handoff") }
+                )
+                XCTAssertFalse(shouldLoad, testCase.name)
+            }
+        }
+    }
+
+    @MainActor
+    func testWebView_scriptedCustomSchemeRedirectIsCancelledWithoutConfirmation() {
+        let destination = URL(string: "testconcierge://redirect")!
+        let navigationDecided = expectation(description: "Redirect was decided")
+        var requestedURLs: [URL] = []
         let wrapper = ConciergeWebView(
             url: URL(string: "about:blank")!,
-            currentURLString: .constant("about:blank"),
+            currentURLString: .constant(""),
             isLoading: .constant(false),
-            onOpenDeepLink: { systemURL = $0 }
+            onRequestExternalOpen: { requestedURLs.append($0) }
         )
-        var completed = false
-        wrapper.makeCoordinator().webView(
-            WKWebView(),
-            decidePolicyFor: TestWebNavigationAction(url: destination, type: .linkActivated)
-        ) { policy in
+        let coordinator = wrapper.makeCoordinator()
+        let delegate = RecordingWebNavigationDelegate(coordinator: coordinator) { action, policy in
+            guard action.request.url == destination else { return }
+            XCTAssertEqual(action.navigationType, .other)
             XCTAssertEqual(policy, .cancel)
-            completed = true
+            navigationDecided.fulfill()
         }
-        XCTAssertTrue(completed)
-        XCTAssertEqual(systemURL, destination)
+        let webView = WKWebView()
+        webView.navigationDelegate = delegate
+        defer { webView.stopLoading() }
+        webView.loadHTMLString(
+            "<script>setTimeout(() => { window.location.href = 'testconcierge://redirect'; }, 100);</script>",
+            baseURL: nil
+        )
+        wait(for: [navigationDecided], timeout: 5)
+        XCTAssertTrue(requestedURLs.isEmpty)
+    }
+
+    @MainActor
+    func testWebViewPopover_scriptedLinkActivationRequiresConfirmation() throws {
+        let destination = URL(string: "testconcierge://scripted")!
+        let replacement = URL(string: "testconcierge://replacement")!
+        let navigationDecided = expectation(description: "Scripted navigation was decided")
+        let replacementDecided = expectation(description: "Subsequent navigation was decided")
+        var systemURLs: [URL] = []
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let hosting = UIHostingController(rootView: WebViewPopover(
+            url: URL(string: "about:blank")!, onDismiss: {}
+        ).environment(\.openURL, OpenURLAction { url in
+            systemURLs.append(url)
+            return .handled
+        }))
+        window.rootViewController = hosting
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        hosting.view.layoutIfNeeded()
+
+        let webView = try XCTUnwrap(findWebView(in: hosting.view))
+        defer { webView.stopLoading() }
+        let coordinator = try XCTUnwrap(webView.navigationDelegate as? ConciergeWebView.Coordinator)
+        let delegate = RecordingWebNavigationDelegate(coordinator: coordinator) { action, policy in
+            guard action.request.url == destination || action.request.url == replacement else { return }
+            XCTAssertEqual(action.navigationType, .linkActivated)
+            XCTAssertEqual(policy, .cancel)
+            if action.request.url == destination {
+                navigationDecided.fulfill()
+            } else {
+                replacementDecided.fulfill()
+            }
+        }
+        webView.navigationDelegate = delegate
+        webView.loadHTMLString(
+            """
+            <a id="destination" href="testconcierge://scripted">Open</a>
+            <script>setTimeout(() => document.getElementById('destination').click(), 100);</script>
+            """,
+            baseURL: nil
+        )
+        wait(for: [navigationDecided], timeout: 5)
+        let alertPresented = expectation(description: "Confirmation is presented")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { alertPresented.fulfill() }
+        wait(for: [alertPresented], timeout: 2)
+        webView.evaluateJavaScript(
+            """
+            const replacement = document.createElement('a');
+            replacement.href = 'testconcierge://replacement';
+            document.body.appendChild(replacement);
+            replacement.click();
+            """
+        )
+        wait(for: [replacementDecided], timeout: 5)
+
+        let alert = try XCTUnwrap(hosting.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.title, "Open another app?")
+        XCTAssertEqual(alert.message, destination.absoluteString)
+        XCTAssertEqual(alert.actions.map(\.title), ["Open", "Cancel"])
+        XCTAssertTrue(systemURLs.isEmpty)
     }
 
     @MainActor
@@ -627,30 +676,26 @@ final class ConciergeLinkHandlerTests: XCTestCase {
     }
 }
 
-private final class TestFrameInfo: WKFrameInfo {
-    private let frameIsMain: Bool
+private final class RecordingWebNavigationDelegate: NSObject, WKNavigationDelegate {
+    private let coordinator: ConciergeWebView.Coordinator
+    private let didDecide: (WKNavigationAction, WKNavigationActionPolicy) -> Void
 
-    init(isMainFrame: Bool) {
-        frameIsMain = isMainFrame
-        super.init()
+    init(
+        coordinator: ConciergeWebView.Coordinator,
+        didDecide: @escaping (WKNavigationAction, WKNavigationActionPolicy) -> Void
+    ) {
+        self.coordinator = coordinator
+        self.didDecide = didDecide
     }
 
-    override var isMainFrame: Bool { frameIsMain }
-}
-
-private final class TestWebNavigationAction: WKNavigationAction {
-    private let destination: URL
-    private let type: WKNavigationType
-    private let frame: WKFrameInfo?
-
-    init(url: URL, type: WKNavigationType, targetFrame: WKFrameInfo? = nil) {
-        destination = url
-        self.type = type
-        frame = targetFrame
-        super.init()
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        coordinator.webView(webView, decidePolicyFor: navigationAction) { policy in
+            decisionHandler(policy)
+            self.didDecide(navigationAction, policy)
+        }
     }
-
-    override var request: URLRequest { URLRequest(url: destination) }
-    override var navigationType: WKNavigationType { type }
-    override var targetFrame: WKFrameInfo? { frame }
 }

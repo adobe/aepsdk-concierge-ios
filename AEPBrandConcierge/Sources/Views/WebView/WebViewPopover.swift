@@ -12,6 +12,7 @@
 
 import SwiftUI
 import WebKit
+import AEPServices
 
 /// A full-screen popover presenting a web view with a close button and URL bar.
 /// Slides up from the bottom and dismisses by sliding down.
@@ -27,6 +28,7 @@ struct WebViewPopover: View {
 //    @State private var pageTitle: String = ""
     @State private var dragOffset: CGFloat = 0
     @State private var showCopiedFeedback: Bool = false
+    @State private var pendingExternalURL: URL?
     
     private let dismissThreshold: CGFloat = 100
     
@@ -54,8 +56,12 @@ struct WebViewPopover: View {
                     currentURLString: $currentURLString,
                     isLoading: $isLoading,
 //                    pageTitle: $pageTitle,
-                    onOpenDeepLink: { deepLinkURL in
-                        openURL(deepLinkURL)
+                    onRequestExternalOpen: { requestedURL in
+                        guard pendingExternalURL == nil else {
+                            Log.debug(label: "ConciergeWebView", "Ignored an external link while confirmation is pending.")
+                            return
+                        }
+                        pendingExternalURL = requestedURL
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -92,6 +98,27 @@ struct WebViewPopover: View {
         }
         .background(Color.clear)
         .transition(.move(edge: .bottom))
+        .alert(
+            "Open another app?",
+            isPresented: Binding(
+                get: { pendingExternalURL != nil },
+                set: { isPresented in
+                    if !isPresented { pendingExternalURL = nil }
+                }
+            ),
+            presenting: pendingExternalURL
+        ) { requestedURL in
+            Button("Open") {
+                openURL(requestedURL) { accepted in
+                    if !accepted {
+                        Log.warning(label: "ConciergeWebView", "The system could not open the external link.")
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { requestedURL in
+            Text(requestedURL.absoluteString)
+        }
         .onAppear {
             currentURLString = url.absoluteString
         }
@@ -206,7 +233,7 @@ struct ConciergeWebView: UIViewRepresentable {
     @Binding var currentURLString: String
     @Binding var isLoading: Bool
 //    @Binding var pageTitle: String
-    var onOpenDeepLink: ((URL) -> Void)?
+    var onRequestExternalOpen: ((URL) -> Void)?
     
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -267,6 +294,21 @@ struct ConciergeWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             parent.isLoading = false
         }
+
+        static func shouldLoad(
+            _ url: URL,
+            navigationType: WKNavigationType,
+            sourceIsMainFrame: Bool,
+            targetIsMainFrame: Bool?,
+            requestExternalOpen: (URL) -> Void
+        ) -> Bool {
+            ConciergeLinkHandler.handleWebViewURL(
+                url,
+                isMainFrameLinkActivation: navigationType == .linkActivated &&
+                    sourceIsMainFrame && targetIsMainFrame == true,
+                requestExternalOpen: requestExternalOpen
+            )
+        }
         
         func webView(
             _ webView: WKWebView,
@@ -277,21 +319,20 @@ struct ConciergeWebView: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+            let targetIsMainFrame = navigationAction.targetFrame?.isMainFrame
             
-            // Only taps confirmed in the main frame may hand off to an installed app;
-            // subframe and new-window (nil target frame) navigations stay in the WebView.
-            ConciergeLinkHandler.handleWebViewURL(
+            let shouldLoad = Self.shouldLoad(
                 requestURL,
-                isUserInitiated: navigationAction.navigationType == .linkActivated && isMainFrame,
-                openWithSystem: { parent.onOpenDeepLink?($0) }
-            ) { shouldLoad in
-                if shouldLoad && isMainFrame {
-                    // Prevent updateUIView from reloading the original URL during navigation.
-                    self.parent.currentURLString = requestURL.absoluteString
-                }
-                decisionHandler(shouldLoad ? .allow : .cancel)
+                navigationType: navigationAction.navigationType,
+                sourceIsMainFrame: navigationAction.sourceFrame.isMainFrame,
+                targetIsMainFrame: targetIsMainFrame,
+                requestExternalOpen: { parent.onRequestExternalOpen?($0) }
+            )
+            if shouldLoad && targetIsMainFrame == true {
+                // Prevent updateUIView from reloading the original URL during navigation.
+                parent.currentURLString = requestURL.absoluteString
             }
+            decisionHandler(shouldLoad ? .allow : .cancel)
         }
     }
 }

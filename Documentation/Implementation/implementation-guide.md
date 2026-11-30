@@ -636,7 +636,7 @@ When a user taps a link in the chat, the SDK routes it through `ConciergeLinkHan
 
 For "Get directions" links, the SDK converts a backend `geo:` URL to an Apple Maps HTTPS directions URL before this universal-link check. Real coordinates are preferred; a `geo:0,0?q=<address>` URL uses the address instead.
 
-**Default link handling flow:** `handleLink` callback (if provided) -> deep link / universal link check -> WebView overlay.
+**Default link handling flow:** `handleLink` callback (if provided) -> blocked-scheme check -> deep link / universal link check -> WebView overlay.
 
 ### Custom link handling
 
@@ -696,16 +696,15 @@ Concierge.present(
 )
 ```
 
-When `handleLink` returns `true`, the SDK does not open the WebView overlay or perform any further link routing. When it returns `false` or is not provided, the SDK uses the default flow (deep link check -> universal link check -> WebView overlay).
+When `handleLink` returns `true`, the SDK does not open the WebView overlay or perform any further link routing. When it returns `false` or is not provided, the SDK uses the default flow (blocked-scheme check -> deep link check -> universal link check -> WebView overlay).
 
 ### In-app WebView overlay link handling
 
 Links clicked *inside* the in-app WebView overlay (ex: links on a page that has already loaded in the overlay) follow their own routing rules, independent of the `handleLink` callback:
 
-- **Tapped main-frame `https` links**: The SDK first tries a universal-link handoff to an installed app. If no app accepts the URL, that same navigation continues in the existing WebView, without opening a browser or restarting the original page. Subframe and new-window links do not trigger this handoff.
-- **Automatic web navigations** (including redirects, initial loads, forms and back/forward navigation), and **`http` / `about` URLs**: Loaded within the WebView without attempting to launch an app. WebKit's `.linkActivated` navigation type identifies a user tap.
+- **`http`, `https` and `about` URLs**: The SDK allows these navigations without explicitly attempting an app handoff, including for taps, redirects, forms and back/forward navigation. WebKit may still open HTTPS universal links in another app. New-window navigations remain subject to WebKit's existing behavior.
 - **Blocked schemes** (`javascript`, `file`, `content`, `intent`, `data`, case-insensitive): Cancelled with a warning, without invoking the system URL opener. This applies to redirects as well as taps.
-- **Other non-web schemes** (ex: `mailto:`, `tel:`, `sms:`, `myapp://`): The WebView cancels the navigation and forwards the URL to the system via SwiftUI's `openURL`, which routes it to the appropriate handler app (Mail, Phone, Messages, a custom deep-link destination, etc.).
+- **Other non-web schemes** (ex: `mailto:`, `tel:`, `sms:`, `myapp://`): Main-frame link activations are cancelled and display a confirmation containing the destination URL. Only choosing **Open** forwards the URL to the system via SwiftUI's `openURL`. Automatic redirects, subframe navigations and new-window navigations are cancelled without a handoff. WebKit can classify scripted clicks as link activations, so confirmation is required even for apparent taps.
 
 The overlay uses `WKWebView`, not `SFSafariViewController`, and sizes its content within the hosting view's safe area, including the bottom home-indicator inset. Its close button and copyable URL bar remain at the top; there is no bottom toolbar. Back/forward swipe gestures remain available.
 

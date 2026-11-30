@@ -111,29 +111,25 @@ public enum ConciergeLinkHandler {
     }
 
     /// Routes WebView navigations without invoking the host's chat-link callback.
-    /// Only tapped HTTPS links may launch an app; automatic web redirects remain in the WebView.
+    /// Main-frame non-web link activations may request confirmation to open another app.
     static func handleWebViewURL(
         _ url: URL,
-        isUserInitiated: Bool,
-        openWithSystem: (URL) -> Void,
-        completion: @escaping (_ shouldLoad: Bool) -> Void
-    ) {
+        isMainFrameLinkActivation: Bool,
+        requestExternalOpen: (URL) -> Void
+    ) -> Bool {
         guard !rejectBlockedURL(url) else {
-            completion(false)
-            return
+            return false
         }
 
-        if isUserInitiated && url.scheme?.lowercased() == "https" {
-            urlOpener(url, [.universalLinksOnly: true]) { success in
-                DispatchQueue.main.async {
-                    completion(!success)
-                }
-            }
-        } else if isWebLink(url) {
-            completion(true)
-        } else {
-            openWithSystem(url)
-            completion(false)
+        if isWebLink(url) {
+            return true
         }
+
+        if isMainFrameLinkActivation {
+            requestExternalOpen(url)
+        } else {
+            Log.debug(label: "ConciergeLinkHandler", "Blocked a non-web WebView navigation without a main-frame link activation.")
+        }
+        return false
     }
 }
