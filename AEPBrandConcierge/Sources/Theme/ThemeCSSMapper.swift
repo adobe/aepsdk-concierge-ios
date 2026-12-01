@@ -29,6 +29,10 @@ public enum CSSKeyMapper {
         // Typography
         "font-family": { cssValue, theme in theme.typography.fontFamily = CSSValueConverter.parseFontFamily(cssValue) },
         "line-height-body": { cssValue, theme in theme.typography.lineHeight = CSSValueConverter.parseLineHeight(cssValue) },
+        "message-font-size": { cssValue, theme in theme.typography.fontSize = CSSValueConverter.parsePxValue(cssValue) ?? 16 },
+        "message-font-weight": { cssValue, theme in theme.typography.fontWeight = CSSValueConverter.parseFontWeight(cssValue) },
+        "message-concierge-link-font-weight": { cssValue, theme in theme.typography.linkFontWeight = CSSValueConverter.parseFontWeight(cssValue) },
+        "message-concierge-link-underline": { cssValue, theme in theme.typography.linkUnderline = CSSValueConverter.parseBool(cssValue) ?? true },
 
         // Colors - Primary
         "color-primary": { cssValue, theme in theme.colors.primary.primary = CSSValueConverter.parseColor(cssValue) },
@@ -250,6 +254,7 @@ public enum CSSKeyMapper {
 
         // Colors - Input Icons
         "input-send-icon-color": { cssValue, theme in theme.colors.input.sendIconColor = CSSValueConverter.parseColor(cssValue) },
+        "input-clear-icon-color": { cssValue, theme in theme.colors.input.clearIconColor = CSSValueConverter.parseColor(cssValue) },
         "input-send-arrow-icon-color": { cssValue, theme in theme.colors.input.sendArrowIconColor = CSSValueConverter.parseColor(cssValue) },
         "input-send-arrow-background-color": { cssValue, theme in
             theme.colors.input.sendArrowBackgroundColor = CSSValueConverter.parseColor(cssValue)
@@ -316,12 +321,46 @@ public enum CSSKeyMapper {
 
     /// Applies CSS value to ConciergeTheme using the mapped assignment function
     public static func apply(cssKey: String, cssValue: String, to theme: inout ConciergeTheme) {
-        // Remove -- prefix if present
-        let normalizedKey = cssKey.hasPrefix("--") ? String(cssKey.dropFirst(2)) : cssKey
+        let normalizedKey = normalized(cssKey)
 
         // Find and execute the assignment function
         if let assignment = cssToAssignmentMap[normalizedKey] {
             assignment(cssValue, &theme)
+        } else {
+            retainUnknownKey(cssKey, normalizedKey: normalizedKey, cssValue: cssValue, in: &theme)
+        }
+    }
+
+    /// Keeps a numeric theme value as an app-owned custom variable. SDK tokens still require string
+    /// values, so a number for one is ignored.
+    static func applyNumericValue(cssKey: String, cssValue: String, to theme: inout ConciergeTheme) {
+        let normalizedKey = normalized(cssKey)
+        guard cssToAssignmentMap[normalizedKey] == nil else { return }
+        retainUnknownKey(cssKey, normalizedKey: normalizedKey, cssValue: cssValue, in: &theme)
+    }
+
+    /// Stores an app-owned CSS variable, returning `false` when it's invalid, an SDK token, or over the limits.
+    @discardableResult
+    static func retainCustomVariable(cssKey: String, cssValue: String, variables: inout [String: String]) -> Bool {
+        let key = cssKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = cssValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard key.hasPrefix("--"), !value.isEmpty, key.count <= 512, value.count <= 512,
+              cssToAssignmentMap[String(key.dropFirst(2))] == nil,
+              variables[key] != nil || variables.count < 256 else { return false }
+        variables[key] = value
+        return true
+    }
+
+    /// Removes the `--` prefix, if present.
+    private static func normalized(_ cssKey: String) -> String {
+        cssKey.hasPrefix("--") ? String(cssKey.dropFirst(2)) : cssKey
+    }
+
+    /// Logs every unknown theme key, so a misspelled SDK token is visible whether it's kept or ignored.
+    private static func retainUnknownKey(_ cssKey: String, normalizedKey: String, cssValue: String,
+                                         in theme: inout ConciergeTheme) {
+        if retainCustomVariable(cssKey: cssKey, cssValue: cssValue, variables: &theme.cssVariables) {
+            Log.debug(label: ConciergeConstants.LOG_TAG, "Unknown CSS key '\(normalizedKey)' kept as a custom variable for app renderers.")
         } else {
             Log.debug(label: ConciergeConstants.LOG_TAG, "Unknown CSS key '\(normalizedKey)' ignored.")
         }

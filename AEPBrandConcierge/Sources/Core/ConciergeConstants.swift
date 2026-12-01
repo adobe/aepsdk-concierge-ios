@@ -20,7 +20,7 @@ import Foundation
 public enum ConciergeConstants {
     static let LOG_TAG = "Concierge"
     static let EXTENSION_NAME = "com.adobe.aep.concierge"
-    static let EXTENSION_VERSION = "5.10.3"
+    static let EXTENSION_VERSION = "5.11.0"
     static let FRIENDLY_NAME = "Brand Concierge"
     static let DEFAULT_TIMEOUT = 3.0
     static let IDENTITY_RESET_WARNING_DELAY_NANOSECONDS: UInt64 = 5_000_000_000
@@ -149,6 +149,10 @@ public enum ConciergeConstants {
             static let SURFACES = "surfaces"
             static let MESSAGE = "message"
             static let XDM = "xdm"
+            static let TIMESTAMP = "timestamp"
+            static let PLACE_CONTEXT = "placeContext"
+            static let LOCAL_TIME = "localTime"
+            static let LOCAL_TIMEZONE_OFFSET = "localTimezoneOffset"
             static let IDENTITY_MAP = "identityMap"
             static let ECID = "ECID"
             static let ID = "id"

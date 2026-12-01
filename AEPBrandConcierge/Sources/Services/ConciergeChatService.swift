@@ -33,6 +33,8 @@ class ConciergeChatService: NSObject {
 
     private var configuration: ConciergeConfiguration
     private var session: URLSession!
+    private let dateProvider: () -> Date
+    private let timeZoneProvider: () -> TimeZone
 
     // Per-turn streaming state. Written synchronously in `streamChat` (on the caller's thread, before
     // `resume()`) and read/cleared on the URLSession delegate queue — `resume()` establishes the
@@ -40,6 +42,16 @@ class ConciergeChatService: NSObject {
     private var dataTask: URLSessionDataTask?
     private var onChunkHandler: ((ConversationPayload) -> Void)?
     private var onCompleteHandler: ((ConciergeError?) -> Void)?
+    private final class SSEFramingState {
+        let usesNativeFraming: Bool
+        var lineBuffer = Data()
+
+        init(usesNativeFraming: Bool) {
+            self.usesNativeFraming = usesNativeFraming
+        }
+    }
+    // URLSession's delegate queue is serial; only delegate callbacks access these per-task buffers.
+    private var sseFramingStates: [Int: SSEFramingState] = [:]
     private let feedbackLock = NSLock()
     private var feedbackTasks: [UUID: URLSessionDataTask] = [:]
     private var feedbackEndedForIdentityReset = false
@@ -47,8 +59,12 @@ class ConciergeChatService: NSObject {
     // MARK: - Initialization
 
     init(configuration: ConciergeConfiguration,
-         urlSessionConfiguration: URLSessionConfiguration = .default) {
+         urlSessionConfiguration: URLSessionConfiguration = .default,
+         dateProvider: @escaping () -> Date = Date.init,
+         timeZoneProvider: @escaping () -> TimeZone = { .current }) {
         self.configuration = configuration
+        self.dateProvider = dateProvider
+        self.timeZoneProvider = timeZoneProvider
         
         super.init()
 
@@ -231,14 +247,12 @@ class ConciergeChatService: NSObject {
             conversation[ConciergeConstants.Request.Keys.AuthData.DATA] = dataPart
         }
 
-        var xdm: [String: Any] = [
-            ConciergeConstants.Request.Keys.IDENTITY_MAP: identityMapPayload
-        ]
-        // Host-supplied handoff fields are shallow-merged alongside the SDK's own XDM. Collisions
-        // resolve in the SDK's favour so a caller can never displace `identityMap`.
-        if let extraXDMFields = extraXDMFields {
-            xdm.merge(extraXDMFields) { current, _ in current }
-        }
+        let requestTime = createTimeXDM()
+        var xdm = requestTime.applying(to: ConciergeXDMContextStore.merging(
+            extraXDMFields ?? [:], over: requestTime.fields
+        ))
+        // Request-time fields and identityMap are SDK-owned; other caller fields are preserved.
+        xdm[ConciergeConstants.Request.Keys.IDENTITY_MAP] = identityMapPayload
 
         let payload: [String: Any] = [
             ConciergeConstants.Request.Keys.EVENTS: [
@@ -271,7 +285,13 @@ class ConciergeChatService: NSObject {
     func createFeedbackPayload(data: [String: Any], token: String? = nil) throws -> Data {
         let consentState = ConsentState(configValue: configuration.consentCollectValue).payloadValue
 
-        var payload = data
+        let requestTime = createTimeXDM()
+        var payload = ConciergeXDMContextStore.merging(
+            data, over: [ConciergeConstants.Request.Keys.XDM: requestTime.fields]
+        )
+        let callerXDM = payload[ConciergeConstants.Request.Keys.XDM] as? [String: Any]
+            ?? requestTime.fields
+        payload[ConciergeConstants.Request.Keys.XDM] = requestTime.applying(to: callerXDM)
         payload[ConciergeConstants.Request.Keys.Consent.META] = [
             ConciergeConstants.Request.Keys.Consent.CONSENT: [
                 ConciergeConstants.Request.Keys.Consent.STATE: consentState
@@ -301,6 +321,76 @@ class ConciergeChatService: NSObject {
         }
 
         return jsonData
+    }
+
+    private struct RequestTimeXDM {
+        let timestamp: String
+        let localTime: String
+        let localTimezoneOffset: Int
+
+        var fields: [String: Any] {
+            [
+                ConciergeConstants.Request.Keys.TIMESTAMP: timestamp,
+                ConciergeConstants.Request.Keys.PLACE_CONTEXT: [
+                    ConciergeConstants.Request.Keys.LOCAL_TIME: localTime,
+                    ConciergeConstants.Request.Keys.LOCAL_TIMEZONE_OFFSET: localTimezoneOffset
+                ]
+            ]
+        }
+
+        func applying(to xdm: [String: Any]) -> [String: Any] {
+            var result = xdm
+            result[ConciergeConstants.Request.Keys.TIMESTAMP] = timestamp
+            var placeContext = result[ConciergeConstants.Request.Keys.PLACE_CONTEXT] as? [String: Any] ?? [:]
+            placeContext[ConciergeConstants.Request.Keys.LOCAL_TIME] = localTime
+            placeContext[ConciergeConstants.Request.Keys.LOCAL_TIMEZONE_OFFSET] = localTimezoneOffset
+            result[ConciergeConstants.Request.Keys.PLACE_CONTEXT] = placeContext
+            return result
+        }
+    }
+
+    private static let utcTimestampFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter
+    }()
+    private static let localTimestampFormatterLock = NSLock()
+    private static var cachedLocalTimestampFormatter: DateFormatter?
+
+    // Matches Web SDK `toISOStringLocal`: always a numeric offset, so zero-offset zones emit `+00:00`, not `Z`.
+    private static func makeLocalTimestampFormatter(timeZone: TimeZone) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSxxx"
+        formatter.timeZone = timeZone
+        return formatter
+    }
+
+    // Cached formatters are never mutated after creation, so concurrent requests can share them safely.
+    private static func localTimestampFormatter(for timeZone: TimeZone) -> DateFormatter {
+        localTimestampFormatterLock.lock()
+        defer { localTimestampFormatterLock.unlock() }
+        if let formatter = cachedLocalTimestampFormatter, formatter.timeZone == timeZone {
+            return formatter
+        }
+        let formatter = makeLocalTimestampFormatter(timeZone: timeZone)
+        cachedLocalTimestampFormatter = formatter
+        return formatter
+    }
+
+    private func createTimeXDM() -> RequestTimeXDM {
+        // Truncate before formatting so rounding cannot move localTime across a DST boundary.
+        let capturedDate = dateProvider()
+        let date = Date(timeIntervalSince1970: (capturedDate.timeIntervalSince1970 * 1000).rounded(.down) / 1000)
+        let timeZone = timeZoneProvider()
+
+        return RequestTimeXDM(
+            timestamp: Self.utcTimestampFormatter.string(from: date),
+            localTime: Self.localTimestampFormatter(for: timeZone).string(from: date),
+            localTimezoneOffset: -timeZone.secondsFromGMT(for: date) / 60
+        )
     }
 
     /// Builds the `{ type: "auth", payload: { token } }` data part, or `nil` for a missing/blank token.
@@ -346,36 +436,58 @@ extension ConciergeChatService: URLSessionDataDelegate {
 
     /// Called each time the server sends a streaming event
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let dataString = String(data: data, encoding: .utf8) else {
+        let state: SSEFramingState
+        if let existing = sseFramingStates[dataTask.taskIdentifier] {
+            state = existing
+        } else {
+            state = SSEFramingState(usesNativeFraming: NativeCardRegistry.hasAnyRenderer)
+            sseFramingStates[dataTask.taskIdentifier] = state
+        }
+
+        guard state.usesNativeFraming else {
+            guard let dataString = String(data: data, encoding: .utf8) else { return }
+            for component in dataString.components(separatedBy: .newlines) {
+                processSSELine(component)
+            }
             return
         }
 
-        // The response may have multiple chunks of data, we need to process them all
-        let dataComponents = dataString.components(separatedBy: .newlines)
-        for component in dataComponents {
-            // Skip newlines
-            if !component.hasPrefix(ConciergeConstants.SSE.DATA_PREFIX) {
-                continue
+        // A large `data:` line (for example a native card payload) can span several deliveries, and a
+        // delivery can split a multi-byte UTF-8 character, so lines are framed on bytes across calls.
+        var start = data.startIndex
+        while start < data.endIndex {
+            let newline = data[start...].firstIndex {
+                $0 == UInt8(ascii: "\n") || $0 == UInt8(ascii: "\r")
             }
+            let end = newline ?? data.endIndex
+            state.lineBuffer.append(contentsOf: data[start..<end])
+            guard let newline else { return }
+            if let line = String(data: state.lineBuffer, encoding: .utf8) {
+                processSSELine(line)
+            }
+            state.lineBuffer.removeAll(keepingCapacity: true)
+            start = data.index(after: newline)
+        }
+    }
 
-            let trimmedHandle = String(component.dropFirst(6))
-            guard let handleData = trimmedHandle.data(using: .utf8) else {
-                return
-            }
+    /// Parses one complete SSE line, forwarding a decoded `data:` event to the chunk handler.
+    private func processSSELine(_ line: String) {
+        guard line.hasPrefix(ConciergeConstants.SSE.DATA_PREFIX) else { return }
 
-            do {
-                let handle = try JSONDecoder().decode(ConversationHandle.self, from: handleData)
-                if let handler = self.onChunkHandler,
-                   let payload = handle.handle.first?.payload.first {
-                    handler(payload)
-                }
-            } catch {
-                Log.warning(label: LOG_TAG, "An error occurred while decoding the chat response. \(error)")
+        let handleData = Data(line.dropFirst(ConciergeConstants.SSE.DATA_PREFIX.count).utf8)
+        do {
+            let handle = try CardJSONValue.decode(ConversationHandle.self, from: handleData)
+            if let handler = self.onChunkHandler,
+               let payload = handle.handle.first?.payload.first {
+                handler(payload)
             }
+        } catch {
+            Log.warning(label: LOG_TAG, "An error occurred while decoding the chat response. \(error)")
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let state = sseFramingStates.removeValue(forKey: task.taskIdentifier)
         if let error = error {
             // Handle connection errors
             Log.warning(label: LOG_TAG, "An error occurred while connecting to the Concierge server: \(error.localizedDescription)")
@@ -389,6 +501,11 @@ extension ConciergeChatService: URLSessionDataDelegate {
                 onCompleteHandler?(.unreachable)
             }
         } else {
+            // A final event the server did not newline-terminate is still a complete event.
+            if let state, state.usesNativeFraming, !state.lineBuffer.isEmpty,
+               let line = String(data: state.lineBuffer, encoding: .utf8) {
+                processSSELine(line)
+            }
             // Connection completed (e.g., server closed connection)
             Log.trace(label: LOG_TAG, "Concierge server connection closed.")
             onCompleteHandler?(nil)
