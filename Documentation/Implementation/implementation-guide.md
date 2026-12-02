@@ -636,10 +636,13 @@ Alternatively, use the `handleLink` callback to intercept specific domains and h
 
 When a user taps a link in the chat, the SDK routes it through `ConciergeLinkHandler` using the following flow:
 
-1. **Custom scheme URLs** (e.g. `myapp://`, `mailto:`, `tel:`) — opened immediately via the system (deep link).
-2. **http/https URLs** — the system is first asked to open the URL as a universal link. If the host app has registered the URL's domain via [Associated Domains](https://developer.apple.com/documentation/bundleresources/entitlements/com_apple_developer_associated-domains), the app handles the navigation natively. Otherwise, the URL falls back to the in-app WebView overlay.
+1. **Blocked schemes** (`javascript`, `file`, `content`, `intent`, `data`, case-insensitive) — if the host callback does not handle the link, the SDK ignores it with a warning and does not load or forward it.
+2. **Custom scheme URLs** (e.g. `myapp://`, `mailto:`, `tel:`) — opened immediately via the system (deep link).
+3. **http/https URLs** — the system is first asked to open the URL as a universal link. If an installed app has registered the URL's domain via [Associated Domains](https://developer.apple.com/documentation/bundleresources/entitlements/com_apple_developer_associated-domains), that app handles the navigation natively. Otherwise, the URL falls back to the in-app WebView overlay. This can open another installed app, not just the host app, and never opens a browser as the fallback.
 
-**Default link handling flow:** `handleLink` callback (if provided) -> deep link / universal link check -> WebView overlay.
+For "Get directions" links, the SDK converts a backend `geo:` URL to an Apple Maps HTTPS directions URL before this universal-link check. Real coordinates are preferred; a `geo:0,0?q=<address>` URL uses the address instead.
+
+**Default link handling flow:** `handleLink` callback (if provided) -> blocked-scheme check -> deep link / universal link check -> WebView overlay.
 
 ### Custom link handling
 
@@ -699,13 +702,16 @@ Concierge.present(
 )
 ```
 
-When `handleLink` returns `true`, the SDK does not open the WebView overlay or perform any further link routing. When it returns `false` or is not provided, the SDK uses the default flow (deep link check -> universal link check -> WebView overlay).
+When `handleLink` returns `true`, the SDK does not open the WebView overlay or perform any further link routing. When it returns `false` or is not provided, the SDK uses the default flow (blocked-scheme check -> deep link check -> universal link check -> WebView overlay).
 
 ### In-app WebView overlay link handling
 
 Links clicked *inside* the in-app WebView overlay (ex: links on a page that has already loaded in the overlay) follow their own routing rules, independent of the `handleLink` callback:
 
-- **`http` / `https` / `about` URLs**: Loaded within the WebView.
-- **Non-web schemes** (ex: `mailto:`, `tel:`, `sms:`, `myapp://`): The WebView cancels the navigation and forwards the URL to the system via `UIApplication.open`, which routes it to the appropriate handler app (Mail, Phone, Messages, a custom deep-link destination, etc.).
+- **`http`, `https` and `about` URLs**: The SDK allows these navigations without explicitly attempting an app handoff, including for taps, redirects, forms and back/forward navigation. WebKit may still open HTTPS universal links in another app. New-window navigations remain subject to WebKit's existing behavior.
+- **Blocked schemes** (`javascript`, `file`, `content`, `intent`, `data`, case-insensitive): Cancelled with a warning, without invoking the system URL opener. This applies to redirects as well as taps.
+- **Other non-web schemes** (ex: `mailto:`, `tel:`, `sms:`, `myapp://`): Main-frame link activations are cancelled and display a confirmation containing the destination URL. Only choosing **Open** forwards the URL to the system via SwiftUI's `openURL`. Automatic redirects, subframe navigations and new-window navigations are cancelled without a handoff. WebKit can classify scripted clicks as link activations, so confirmation is required even for apparent taps.
 
-No additional configuration is required for this behavior. Universal-link forwarding for in-chat links (the `handleLink` -> universal link -> WebView fallback described above) applies only to links tapped in chat messages; it is not re-evaluated for links inside an already loaded WebView page.
+The overlay uses `WKWebView`, not `SFSafariViewController`, and sizes its content within the hosting view's safe area, including the bottom home-indicator inset. Its close button and copyable URL bar remain at the top; there is no bottom toolbar. Back/forward swipe gestures remain available.
+
+No additional configuration is required. The host `handleLink` callback still applies only to links tapped in chat, not links or redirects inside the WebView. A host that returns `true` takes responsibility for handling its claimed URL; the default SDK rules apply when it returns `false`.
