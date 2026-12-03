@@ -411,6 +411,14 @@ final class ThemeCSSMapperTests: XCTestCase {
 
         XCTAssertEqual(theme.layout.disclaimerTextAlign, .trailing)
     }
+
+    func test_disclaimerTextAlign_invalidValueDefaultsToCenter() {
+        var theme = ConciergeTheme()
+
+        CSSKeyMapper.apply(cssKey: "--disclaimer-text-align", cssValue: "invalid", to: &theme)
+
+        XCTAssertEqual(theme.layout.disclaimerTextAlign, .center)
+    }
     
     func test_inputBorderRadiusMobile_setsLayoutValues() {
         // Given
