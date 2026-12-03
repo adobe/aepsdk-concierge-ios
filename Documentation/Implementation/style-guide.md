@@ -688,7 +688,9 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
 | `--message-concierge-background` | `colors.message.conciergeBackground` | `Color` | `systemBackground` | AI message bubble background |
 | `--message-concierge-text` | `colors.message.conciergeText` | `Color` | `primary` | AI message text color |
 | `--message-concierge-link-color` | `colors.message.conciergeLink` | `Color` | `accentColor` | Link color for concierge messages: sources-list links, inline link **text**, and the inline link-**icon** fallback color. |
-| `--message-concierge-heading-color` | `colors.message.conciergeHeading` | `Color?` | `nil` (headings use `--message-concierge-text`) | Optional color for Markdown headings in concierge messages. Links inside headings retain the link color; invalid values are ignored. |
+| `--message-concierge-heading-color` | `colors.message.conciergeHeading` | `Color?` | `nil` (headings use `--message-concierge-text`) | Optional color for Markdown headings in concierge messages, including headings in lists and block quotes. Links inside headings retain the link color; invalid values are ignored. |
+
+Use `ConciergeMessageColors(conciergeHeading:)` to set the override in Swift. The existing initializer leaves it unset.
 
 ### Colors - Buttons
 

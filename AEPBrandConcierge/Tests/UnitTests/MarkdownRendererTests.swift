@@ -167,6 +167,27 @@ final class MarkdownRendererTests: XCTestCase {
         XCTAssertEqual(heading.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .red)
         XCTAssertEqual(body.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .black)
     }
+
+    func test_buildBlocks_headingColorAppliesInsideListsWithoutChangingBody() {
+        let configurations: [(headingColor: UIColor?, expected: UIColor)] = [
+            (.red, .red), (nil, .black)
+        ]
+        for configuration in configurations {
+            let blocks = MarkdownRenderer.buildBlocks(
+                markdown: "- ## List heading\n  List body",
+                textColor: .black,
+                headingColor: configuration.headingColor
+            )
+            guard case .list(_, let items) = blocks.first, items.count == 1, items[0].count == 2,
+                  case .text(let heading) = items[0][0], case .text(let body) = items[0][1] else {
+                return XCTFail("Expected a list item containing a heading and body")
+            }
+            XCTAssertEqual(heading.string, "List heading")
+            XCTAssertEqual(body.string, "List body")
+            XCTAssertEqual(heading.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, configuration.expected)
+            XCTAssertEqual(body.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .black)
+        }
+    }
     
     // MARK: - Unordered List Tests
     

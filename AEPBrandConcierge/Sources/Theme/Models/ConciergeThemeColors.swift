@@ -52,8 +52,25 @@ public struct ConciergeMessageColors: Codable {
         userText: CodableColor = CodableColor(Color.primary),
         conciergeBackground: CodableColor? = nil,
         conciergeText: CodableColor = CodableColor(Color.primary),
+        conciergeLink: CodableColor = CodableColor(Color.accentColor)
+    ) {
+        self.init(
+            userBackground: userBackground,
+            userText: userText,
+            conciergeBackground: conciergeBackground,
+            conciergeText: conciergeText,
+            conciergeLink: conciergeLink,
+            conciergeHeading: nil
+        )
+    }
+
+    public init(
+        userBackground: CodableColor = CodableColor(Color(UIColor.secondarySystemBackground)),
+        userText: CodableColor = CodableColor(Color.primary),
+        conciergeBackground: CodableColor? = nil,
+        conciergeText: CodableColor = CodableColor(Color.primary),
         conciergeLink: CodableColor = CodableColor(Color.accentColor),
-        conciergeHeading: CodableColor? = nil
+        conciergeHeading: CodableColor?
     ) {
         self.userBackground = userBackground
         self.userText = userText
