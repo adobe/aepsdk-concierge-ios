@@ -173,6 +173,7 @@ public enum CSSKeyMapper {
         // Layout - Disclaimer
         "disclaimer-font-size": { cssValue, theme in theme.layout.disclaimerFontSize = CSSValueConverter.parsePxValue(cssValue) ?? 12 },
         "disclaimer-font-weight": { cssValue, theme in theme.layout.disclaimerFontWeight = CSSValueConverter.parseFontWeight(cssValue) },
+        "disclaimer-text-align": { cssValue, theme in theme.layout.disclaimerTextAlign = CSSValueConverter.parseTextAlignment(cssValue) },
 
         // Layout - Welcome Order (also sets components)
         "welcome-input-order": { cssValue, theme in
