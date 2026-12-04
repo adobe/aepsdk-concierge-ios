@@ -74,6 +74,7 @@ public struct ConciergeLayout: Codable {
     public var citationsDesktopButtonFontSize: CGFloat
     public var disclaimerFontSize: CGFloat
     public var disclaimerFontWeight: CodableFontWeight
+    public var disclaimerTextAlign: ConciergeTextAlignment?
     public var inputFontSize: CGFloat
     public var inputBoxShadow: ConciergeShadow
     public var multimodalCardBoxShadow: ConciergeShadow
@@ -187,6 +188,7 @@ public struct ConciergeLayout: Codable {
         citationsDesktopButtonFontSize: CGFloat = 14,
         disclaimerFontSize: CGFloat = 12,
         disclaimerFontWeight: CodableFontWeight = .regular,
+        disclaimerTextAlign: ConciergeTextAlignment? = nil,
         inputFontSize: CGFloat = 16,
         // Default UI does not apply a composer shadow unless explicitly configured by a theme.
         inputBoxShadow: ConciergeShadow = .none,
@@ -292,6 +294,7 @@ public struct ConciergeLayout: Codable {
         self.citationsDesktopButtonFontSize = citationsDesktopButtonFontSize
         self.disclaimerFontSize = disclaimerFontSize
         self.disclaimerFontWeight = disclaimerFontWeight
+        self.disclaimerTextAlign = disclaimerTextAlign
         self.inputFontSize = inputFontSize
         self.inputBoxShadow = inputBoxShadow
         self.multimodalCardBoxShadow = multimodalCardBoxShadow

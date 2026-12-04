@@ -242,6 +242,7 @@ private extension ThemeKeyCoverageTests {
         // Layout - Disclaimer
         "disclaimer-font-size": "layout.disclaimerFontSize",
         "disclaimer-font-weight": "layout.disclaimerFontWeight",
+        "disclaimer-text-align": "layout.disclaimerTextAlign",
 
         // Layout - Welcome Order
         "welcome-input-order": "layout.welcomeInputOrder",
