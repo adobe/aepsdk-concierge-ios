@@ -83,11 +83,26 @@ final class MessageTests: XCTestCase {
 
     @MainActor
     func test_agentMessage_headingColorFromThemeKeepsBodyAndLinkColors() throws {
+        try assertAgentHeadingColors(markdown: "# Heading [link](https://example.com)\n\nBody text")
+    }
+
+    @MainActor
+    func test_agentMessage_headingColorFromThemeKeepsColorsInBlockquotes() throws {
+        try assertAgentHeadingColors(markdown: "> ## Heading [link](https://example.com)\n>\n> Body text")
+    }
+
+    @MainActor
+    func test_agentMessage_headingColorFromThemeKeepsColorsInLists() throws {
+        try assertAgentHeadingColors(markdown: "- ## Heading [link](https://example.com)\n  Body text")
+        try assertAgentHeadingColors(markdown: "> - ## Heading [link](https://example.com)\n>   Body text")
+    }
+
+    @MainActor
+    private func assertAgentHeadingColors(markdown: String) throws {
         let configurations: [(json: String, heading: String)] = [
             (##"{"theme":{"--message-concierge-text":"#123456","--message-concierge-link-color":"#0077CC"}}"##, "#123456"),
             (##"{"theme":{"--message-concierge-text":"#123456","--message-concierge-link-color":"#0077CC","--message-concierge-heading-color":"#D83426"}}"##, "#D83426")
         ]
-        let markdown = "# Heading [link](https://example.com)\n\nBody text"
 
         for configuration in configurations {
             let theme = try JSONDecoder().decode(ConciergeTheme.self, from: Data(configuration.json.utf8))
