@@ -12,6 +12,7 @@
 
 import SwiftUI
 import WebKit
+import AEPServices
 
 /// A full-screen popover presenting a web view with a close button and URL bar.
 /// Slides up from the bottom and dismisses by sliding down.
@@ -27,6 +28,7 @@ struct WebViewPopover: View {
 //    @State private var pageTitle: String = ""
     @State private var dragOffset: CGFloat = 0
     @State private var showCopiedFeedback: Bool = false
+    @State private var pendingExternalURL: URL?
     
     private let dismissThreshold: CGFloat = 100
     
@@ -54,13 +56,25 @@ struct WebViewPopover: View {
                     currentURLString: $currentURLString,
                     isLoading: $isLoading,
 //                    pageTitle: $pageTitle,
-                    onOpenDeepLink: { deepLinkURL in
-                        openURL(deepLinkURL)
+                    onRequestExternalOpen: { requestedURL in
+                        guard pendingExternalURL == nil else {
+                            Log.debug(label: "ConciergeWebView", "Ignored an external link while confirmation is pending.")
+                            return
+                        }
+                        pendingExternalURL = requestedURL
                     }
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(Color(UIColor.systemBackground))
             .clipShape(RoundedCornerShape(radius: 16, corners: [.topLeft, .topRight]))
+            // Only the sheet surface fills the bottom inset (home indicator, floating tab bar,
+            // keyboard); web content stays inside the safe area so bottom controls remain visible.
+            .background(
+                RoundedCornerShape(radius: 16, corners: [.topLeft, .topRight])
+                    .fill(Color(UIColor.systemBackground))
+                    .ignoresSafeArea(.all, edges: .bottom)
+            )
             .shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: -5)
             .offset(y: dragOffset)
             .gesture(
@@ -83,8 +97,28 @@ struct WebViewPopover: View {
             )
         }
         .background(Color.clear)
-        .ignoresSafeArea(edges: .bottom)
         .transition(.move(edge: .bottom))
+        .alert(
+            "Open another app?",
+            isPresented: Binding(
+                get: { pendingExternalURL != nil },
+                set: { isPresented in
+                    if !isPresented { pendingExternalURL = nil }
+                }
+            ),
+            presenting: pendingExternalURL
+        ) { requestedURL in
+            Button("Open") {
+                openURL(requestedURL) { accepted in
+                    if !accepted {
+                        Log.warning(label: "ConciergeWebView", "The system could not open the external link.")
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { requestedURL in
+            Text(requestedURL.absoluteString)
+        }
         .onAppear {
             currentURLString = url.absoluteString
         }
@@ -199,7 +233,7 @@ struct ConciergeWebView: UIViewRepresentable {
     @Binding var currentURLString: String
     @Binding var isLoading: Bool
 //    @Binding var pageTitle: String
-    var onOpenDeepLink: ((URL) -> Void)?
+    var onRequestExternalOpen: ((URL) -> Void)?
     
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -260,6 +294,21 @@ struct ConciergeWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             parent.isLoading = false
         }
+
+        static func shouldLoad(
+            _ url: URL,
+            navigationType: WKNavigationType,
+            sourceIsMainFrame: Bool,
+            targetIsMainFrame: Bool?,
+            requestExternalOpen: (URL) -> Void
+        ) -> Bool {
+            ConciergeLinkHandler.handleWebViewURL(
+                url,
+                isMainFrameLinkActivation: navigationType == .linkActivated &&
+                    sourceIsMainFrame && targetIsMainFrame == true,
+                requestExternalOpen: requestExternalOpen
+            )
+        }
         
         func webView(
             _ webView: WKWebView,
@@ -270,19 +319,20 @@ struct ConciergeWebView: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+            let targetIsMainFrame = navigationAction.targetFrame?.isMainFrame
             
-            if ConciergeLinkHandler.isWebLink(requestURL) {
-                // Update currentURLString before the navigation starts so that
-                // updateUIView won't see a stale value and force reload the original URL.
-                if isMainFrame {
-                    parent.currentURLString = requestURL.absoluteString
-                }
-                decisionHandler(.allow)
-            } else {
-                parent.onOpenDeepLink?(requestURL)
-                decisionHandler(.cancel)
+            let shouldLoad = Self.shouldLoad(
+                requestURL,
+                navigationType: navigationAction.navigationType,
+                sourceIsMainFrame: navigationAction.sourceFrame.isMainFrame,
+                targetIsMainFrame: targetIsMainFrame,
+                requestExternalOpen: { parent.onRequestExternalOpen?($0) }
+            )
+            if shouldLoad && targetIsMainFrame == true {
+                // Prevent updateUIView from reloading the original URL during navigation.
+                parent.currentURLString = requestURL.absoluteString
             }
+            decisionHandler(shouldLoad ? .allow : .cancel)
         }
     }
 }
