@@ -37,13 +37,18 @@ struct BasicMessageView: View {
         !isUserMessage && theme.hasAgentIcon
     }
 
+    private var bubblePadding: EdgeInsets {
+        theme.layout.resolvedMessagePadding(isUserMessage: isUserMessage, hasAgentIcon: theme.hasAgentIcon).edgeInsets
+    }
+
     private var resolvedAgentFont: UIFont {
         let fontSize = theme.typography.fontSize
+        let weight = theme.typography.fontWeight.toUIFontWeight()
         if theme.typography.fontFamily.isEmpty {
-            return UIFont.systemFont(ofSize: fontSize)
+            return UIFont.systemFont(ofSize: fontSize, weight: weight)
         }
         return UIFont(name: theme.typography.fontFamily, size: fontSize)
-            ?? UIFont.systemFont(ofSize: fontSize)
+            ?? UIFont.systemFont(ofSize: fontSize, weight: weight)
     }
 
     private var resolvedMessageMaxWidth: CGFloat? {
@@ -55,6 +60,12 @@ struct BasicMessageView: View {
 
     private var resolvedFeedbackPlacement: ThumbsPlacement {
         theme.behavior.feedback?.thumbsPlacement ?? .inline
+    }
+
+    /// Whether inline citation number badges are shown (`behavior.citations.showCitationNumbers`).
+    /// The sources list below the bubble is unaffected.
+    private var showCitationNumbers: Bool {
+        theme.behavior.citations?.showCitationNumbers ?? true
     }
 
     private var messageLineSpacing: CGFloat {
@@ -116,10 +127,16 @@ struct BasicMessageView: View {
         let rawSources = sources ?? []
         let decoration: CitationDecoration? = {
             guard !isUserMessage, let body = messageBody, !body.isEmpty else { return nil }
-            return CitationRenderer.decorate(markdown: body, sources: rawSources)
+            return CitationRenderer.decorate(
+                markdown: body,
+                sources: rawSources,
+                showCitationNumbers: showCitationNumbers
+            )
         }()
-        let annotatedBody = decoration?.annotatedMarkdown ?? (messageBody ?? "")
-        let markers = decoration?.markers ?? []
+        let annotatedBody = showCitationNumbers
+            ? decoration?.annotatedMarkdown ?? (messageBody ?? "")
+            : (messageBody ?? "")
+        let markers = showCitationNumbers ? decoration?.markers ?? [] : []
         let displayedSources = decoration?.deduplicatedSources ?? CitationRenderer.deduplicate(rawSources)
 
         VStack(alignment: alignment, spacing: 0) {
@@ -127,7 +144,9 @@ struct BasicMessageView: View {
                 if isUserMessage { Spacer() } else if theme.behavior.chat.messageAlignment == .center { Spacer() }
 
                 if showAgentIcon {
+                    // Fixed frame reserves the icon column even if the asset fails to resolve.
                     LocalAssetImageView(iconPath: theme.assets.icons.company, width: theme.layout.agentIconSize, height: theme.layout.agentIconSize)
+                        .frame(width: theme.layout.agentIconSize, height: theme.layout.agentIconSize)
                         .padding(.trailing, theme.layout.agentIconSpacing)
                 }
 
@@ -157,9 +176,7 @@ struct BasicMessageView: View {
         VStack(alignment: .leading, spacing: 0) {
             messageContent(annotatedBody: annotatedBody, markers: markers)
                 .lineSpacing(messageLineSpacing)
-                .padding(showAgentIcon
-                    ? EdgeInsets(top: theme.layout.messagePadding.top, leading: 0, bottom: theme.layout.messagePadding.bottom, trailing: 0)
-                    : theme.layout.messagePadding.edgeInsets)
+                .padding(bubblePadding)
                 .frame(maxWidth: resolvedMessageMaxWidth, alignment: .leading)
                 .textSelection(.enabled)
                 .foregroundColor(isUserMessage ? theme.colors.message.userText.color : theme.colors.message.conciergeText.color)
@@ -205,6 +222,8 @@ struct BasicMessageView: View {
                 // `--message-concierge-link-color`, themeable independently of `--color-primary`.
                 // The icon can still diverge when `citations.linkIconStyle.color` overrides it.
                 linkColor: UIColor(theme.colors.message.conciergeLink.color),
+                linkFontWeight: theme.typography.linkFontWeight,
+                linkUnderline: theme.typography.linkUnderline,
                 baseFont: resolvedAgentFont,
                 citationMarkers: markers,
                 citationStyle: .init(

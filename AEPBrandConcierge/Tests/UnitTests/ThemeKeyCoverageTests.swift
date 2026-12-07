@@ -15,6 +15,12 @@ import XCTest
 @testable import AEPBrandConcierge
 
 final class ThemeKeyCoverageTests: XCTestCase {
+    func test_appOwnedVariablesAreDeliberatelyOutsideTypedTokenCoverage() {
+        XCTAssertFalse(CSSKeyMapper.supportedCSSKeys.contains("app-accent-color"))
+        var theme = ConciergeTheme()
+        CSSKeyMapper.apply(cssKey: "--app-accent-color", cssValue: "#abcdef", to: &theme)
+        XCTAssertEqual(theme.cssVariables["--app-accent-color"], "#abcdef")
+    }
 
     // MARK: - Theme JSON key coverage
 
@@ -125,6 +131,10 @@ private extension ThemeKeyCoverageTests {
         // Typography
         "font-family": "typography.fontFamily",
         "line-height-body": "typography.lineHeight",
+        "message-font-size": "typography.fontSize",
+        "message-font-weight": "typography.fontWeight",
+        "message-concierge-link-font-weight": "typography.linkFontWeight",
+        "message-concierge-link-underline": "typography.linkUnderline",
 
         // Colors - Primary
         "color-primary": "colors.primary.primary",
@@ -196,6 +206,7 @@ private extension ThemeKeyCoverageTests {
         // Layout - Message
         "message-border-radius": "layout.messageBorderRadius",
         "message-padding": "layout.messagePadding",
+        "agent-message-padding": "layout.agentMessagePadding",
         "message-max-width": "layout.messageMaxWidth",
         "markdown-block-spacing": "layout.markdownBlockSpacing",
 
@@ -312,6 +323,7 @@ private extension ThemeKeyCoverageTests {
 
         // Colors - Input Icons
         "input-send-icon-color": "colors.input.sendIconColor",
+        "input-clear-icon-color": "colors.input.clearIconColor",
         "input-send-arrow-icon-color": "colors.input.sendArrowIconColor",
         "input-send-arrow-background-color": "colors.input.sendArrowBackgroundColor",
         "input-send-arrow-background-gradient-start-color": "colors.input.sendArrowBackgroundGradient",
@@ -449,5 +461,4 @@ private extension ThemeKeyCoverageTests {
         return false
     }
 }
-
 

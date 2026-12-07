@@ -46,6 +46,8 @@ public struct ConciergeLayout: Codable {
     public var inputButtonBorderRadius: CGFloat
     public var messageBorderRadius: CGFloat
     public var messagePadding: ConciergePadding
+    /// Agent-only override. When nil, icon layouts keep zero leading/trailing padding.
+    public var agentMessagePadding: ConciergePadding?
     public var messageMaxWidth: CGFloat? // nil = no max width, value = max width in points
     /// Vertical spacing between top-level Markdown blocks. `nil` uses the view's built-in fallback.
     public var markdownBlockSpacing: CGFloat?
@@ -125,7 +127,7 @@ public struct ConciergeLayout: Codable {
     public var agentIconSize: CGFloat
     public var agentIconSpacing: CGFloat
     /// Total horizontal space occupied by the agent icon column (size + trailing spacing).
-    /// Use this to align sibling elements with the start of the agent response text.
+    /// Use this to align sibling elements with the leading edge of the agent message bubble.
     public var agentTextIndent: CGFloat { agentIconSize + agentIconSpacing }
 
     // Welcome screen layout
@@ -160,6 +162,7 @@ public struct ConciergeLayout: Codable {
         inputButtonBorderRadius: CGFloat = 8,
         messageBorderRadius: CGFloat = 10,
         messagePadding: ConciergePadding = ConciergePadding(vertical: 8, horizontal: 16),
+        agentMessagePadding: ConciergePadding? = nil,
         messageMaxWidth: CGFloat? = nil,
         markdownBlockSpacing: CGFloat? = nil,
         chatInterfaceMaxWidth: CGFloat = 768,
@@ -265,6 +268,7 @@ public struct ConciergeLayout: Codable {
         self.inputButtonBorderRadius = inputButtonBorderRadius
         self.messageBorderRadius = messageBorderRadius
         self.messagePadding = messagePadding
+        self.agentMessagePadding = agentMessagePadding
         self.messageMaxWidth = messageMaxWidth
         self.markdownBlockSpacing = markdownBlockSpacing
         self.chatInterfaceMaxWidth = chatInterfaceMaxWidth
@@ -352,6 +356,13 @@ public struct ConciergeLayout: Codable {
         self.thinkingDotVerticalAlignment = thinkingDotVerticalAlignment
         self.suggestionItemBorderRadius = suggestionItemBorderRadius
     }
+
+    func resolvedMessagePadding(isUserMessage: Bool, hasAgentIcon: Bool) -> ConciergePadding {
+        if isUserMessage { return messagePadding }
+        if let agentMessagePadding { return agentMessagePadding }
+        guard hasAgentIcon else { return messagePadding }
+        return ConciergePadding(top: messagePadding.top, bottom: messagePadding.bottom, leading: 0, trailing: 0)
+    }
 }
 
 /// Typography configuration (font families, sizes, line heights, weights)
@@ -362,6 +373,10 @@ public struct ConciergeTypography: Codable {
     public var fontSize: CGFloat
     public var lineHeight: CGFloat
     public var fontWeight: CodableFontWeight
+    /// Font weight applied to inline hyperlinks in message text. When nil, links inherit `fontWeight`.
+    public var linkFontWeight: CodableFontWeight?
+    /// Whether inline hyperlinks in message text are underlined. Defaults to `true` (WCAG 1.4.1).
+    public var linkUnderline: Bool
 
     public init(
         fontFamily: String = "",
@@ -369,11 +384,15 @@ public struct ConciergeTypography: Codable {
         // Interpreted as a multiplier (ex: 1.25 means 125% line height).
         // Default is 1.0 to match typical system typography unless a theme explicitly overrides it.
         lineHeight: CGFloat = 1.0,
-        fontWeight: CodableFontWeight = .regular
+        fontWeight: CodableFontWeight = .regular,
+        linkFontWeight: CodableFontWeight? = nil,
+        linkUnderline: Bool = true
     ) {
         self.fontFamily = fontFamily
         self.fontSize = fontSize
         self.lineHeight = lineHeight
         self.fontWeight = fontWeight
+        self.linkFontWeight = linkFontWeight
+        self.linkUnderline = linkUnderline
     }
 }

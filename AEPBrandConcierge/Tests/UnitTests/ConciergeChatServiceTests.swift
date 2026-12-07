@@ -10,6 +10,8 @@
  governing permissions and limitations under the License.
  */
 
+import AEPServices
+import SwiftUI
 import XCTest
 @testable import AEPBrandConcierge
 
@@ -424,7 +426,8 @@ final class ConciergeChatServiceTests: XCTestCase {
     }
     
     private func extractFeedbackConsentState(from payload: [String: Any]) -> String? {
-        guard let meta = payload["meta"] as? [String: Any],
+        guard let event = extractFirstEvent(from: payload),
+              let meta = event["meta"] as? [String: Any],
               let consent = meta["consent"] as? [String: Any],
               let state = consent["state"] as? String else {
             return nil
@@ -501,9 +504,10 @@ final class ConciergeChatServiceTests: XCTestCase {
         let payload = try extractFeedbackPayloadDictionary(from: service, data: feedbackData)
         
         // Then
-        XCTAssertEqual(payload["eventType"] as? String, "conversation.feedback")
-        XCTAssertNotNil(payload["feedback"])
-        XCTAssertNotNil(payload["meta"], "Feedback payload should contain 'meta' object")
+        let event = try XCTUnwrap(extractFirstEvent(from: payload))
+        XCTAssertEqual(event["eventType"] as? String, "conversation.feedback")
+        XCTAssertNotNil(event["feedback"])
+        XCTAssertNotNil(event["meta"], "Feedback event should contain 'meta' object")
     }
     
     func test_createFeedbackPayload_containsMetaConsentStructure() throws {
@@ -514,13 +518,90 @@ final class ConciergeChatServiceTests: XCTestCase {
         
         // When
         let payload = try extractFeedbackPayloadDictionary(from: service, data: feedbackData)
-        let meta = payload["meta"] as? [String: Any]
+        let event = try XCTUnwrap(extractFirstEvent(from: payload))
+        let meta = event["meta"] as? [String: Any]
         let consent = meta?["consent"] as? [String: Any]
         
         // Then
         XCTAssertNotNil(meta, "Payload should contain 'meta' object")
         XCTAssertNotNil(consent, "Meta should contain 'consent' object")
         XCTAssertNotNil(consent?["state"], "Consent should contain 'state' key")
+    }
+
+    func test_createFeedbackPayload_wrapsCompleteXdmInSingleEvent() throws {
+        let service = ConciergeChatService(configuration: makeConfiguration(consentCollectValue: "y"))
+        let xdm: [String: Any] = [
+            "eventType": "conversation.feedback",
+            "identityMap": [
+                "ECID": [["id": "ecid-123"]],
+                "CRMID": [["id": "customer-123", "authenticatedState": "authenticated"]]
+            ],
+            "conversation": [
+                "conversationID": "conversation-1",
+                "turnID": "turn-1",
+                "feedback": [
+                    "source": "end-user",
+                    "raw": [["text": "Helpful \"answer\"\nThanks!", "purpose": "user input"]],
+                    "rating": ["score": 1, "classification": "Thumbs Up", "reasons": ["Helpful"]]
+                ]
+            ]
+        ]
+
+        let payload = try extractFeedbackPayloadDictionary(from: service, data: ["xdm": xdm])
+        let events = try XCTUnwrap(payload["events"] as? [[String: Any]])
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(Set(payload.keys), Set(["events"]))
+        let event = try XCTUnwrap(events.first)
+        let serializedXdm = try XCTUnwrap(event["xdm"] as? [String: Any])
+        var originalXdm = serializedXdm
+        XCTAssertNotNil(originalXdm.removeValue(forKey: "timestamp"))
+        XCTAssertNotNil(originalXdm.removeValue(forKey: "placeContext"))
+        XCTAssertEqual(originalXdm as NSDictionary, xdm as NSDictionary)
+        XCTAssertEqual(extractFeedbackConsentState(from: payload), "in")
+    }
+
+    func test_createFeedbackPayload_negativeWithEmptyNotesAndReasons_preservesInput() throws {
+        let service = ConciergeChatService(configuration: makeConfiguration())
+        let xdm: [String: Any] = [
+            "eventType": "conversation.feedback",
+            "identityMap": ["ECID": [["id": "ecid-123"]]],
+            "conversation": [
+                "conversationID": "conversation-1",
+                "turnID": "turn-1",
+                "feedback": [
+                    "source": "end-user",
+                    "raw": [["text": "", "purpose": "user input"]],
+                    "rating": ["score": 0, "classification": "Thumbs Down", "reasons": [String]()]
+                ]
+            ]
+        ]
+        let input: [String: Any] = ["xdm": xdm]
+
+        for token in [nil, "", " \n\t"] as [String?] {
+            let data = try service.createFeedbackPayload(data: input, token: token)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let events = try XCTUnwrap(payload["events"] as? [[String: Any]])
+            XCTAssertEqual(events.count, 1)
+            let event = try XCTUnwrap(events.first)
+            let actualXdm = try XCTUnwrap(event["xdm"] as? [String: Any])
+            var originalXdm = actualXdm
+            XCTAssertNotNil(originalXdm.removeValue(forKey: "timestamp"))
+            XCTAssertNotNil(originalXdm.removeValue(forKey: "placeContext"))
+            XCTAssertEqual(originalXdm as NSDictionary, xdm as NSDictionary)
+            XCTAssertNil(try XCTUnwrap(feedbackConversation(from: payload))["data"])
+            XCTAssertEqual(extractFeedbackConsentState(from: payload), "unknown")
+        }
+    }
+
+    func test_createFeedbackPayload_invalidConsent_usesUnknownInsideEvent() throws {
+        let service = ConciergeChatService(configuration: makeConfiguration(consentCollectValue: "invalid"))
+        let payload = try extractFeedbackPayloadDictionary(
+            from: service,
+            data: ["xdm": ["conversation": ["turnID": "turn-1"]]]
+        )
+        XCTAssertEqual(extractFeedbackConsentState(from: payload), "unknown")
+        XCTAssertNil(payload["meta"])
+        XCTAssertNil(payload["xdm"])
     }
 
     // MARK: - URL Construction Tests
@@ -677,7 +758,8 @@ final class ConciergeChatServiceTests: XCTestCase {
     // MARK: - Auth Token: Feedback Payload
 
     private func feedbackConversation(from payload: [String: Any]) -> [String: Any]? {
-        guard let xdm = payload["xdm"] as? [String: Any],
+        guard let event = extractFirstEvent(from: payload),
+              let xdm = event["xdm"] as? [String: Any],
               let conversation = xdm["conversation"] as? [String: Any] else {
             return nil
         }
@@ -721,7 +803,9 @@ final class ConciergeChatServiceTests: XCTestCase {
         let payload = try JSONSerialization.jsonObject(with: data) as! [String: Any]
 
         // Then
-        XCTAssertNil(feedbackConversation(from: payload)?["data"])
+        let conversation = try XCTUnwrap(feedbackConversation(from: payload))
+        XCTAssertEqual(conversation["turnID"] as? String, "turn-1")
+        XCTAssertNil(conversation["data"])
     }
 
     // MARK: - Auth Token: Helpers
@@ -882,7 +966,7 @@ final class ConciergeChatServiceTests: XCTestCase {
                        "The token must not appear in any header")
     }
 
-    func test_sendFeedback_issuesRequestThroughService() async {
+    func test_sendFeedback_issuesRequestThroughService() async throws {
         StubURLProtocol.reset()
         let service = makeStubbedService()
 
@@ -897,6 +981,61 @@ final class ConciergeChatServiceTests: XCTestCase {
         let headers = request.allHTTPHeaderFields ?? [:]
         XCTAssertNil(headers.keys.first { $0.caseInsensitiveCompare("Authorization") == .orderedSame },
                      "Feedback must not send the token as an Authorization header")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+
+        let json: Any
+        if let body = request.httpBody {
+            json = try JSONSerialization.jsonObject(with: body)
+        } else {
+            let stream = try XCTUnwrap(request.httpBodyStream)
+            stream.open()
+            defer { stream.close() }
+            json = try JSONSerialization.jsonObject(with: stream)
+        }
+        let payload = try XCTUnwrap(json as? [String: Any])
+        let events = try XCTUnwrap(payload["events"] as? [[String: Any]])
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(Set(payload.keys), Set(["events"]))
+        let conversation = try XCTUnwrap(feedbackConversation(from: payload))
+        XCTAssertEqual(conversation["turnID"] as? String, "t-1")
+        XCTAssertEqual((conversation["feedback"] as? [String: Any])?["source"] as? String, "end-user")
+        let auth = try XCTUnwrap(conversation["data"] as? [String: Any])
+        XCTAssertEqual(auth["type"] as? String, "auth")
+        XCTAssertEqual((auth["payload"] as? [String: Any])?["token"] as? String, "athlete-token-123")
+        XCTAssertEqual(extractFeedbackConsentState(from: payload), "in")
+    }
+
+    func test_sendFeedback_httpStatus_logsSuccessAtDebugAndFailureAtWarning() async throws {
+        let logging = FeedbackResponseLogging()
+        let previousLogging = ServiceProvider.shared.loggingService
+        let previousFilter = Log.logFilter
+        ServiceProvider.shared.loggingService = logging
+        Log.logFilter = .debug
+        defer {
+            ServiceProvider.shared.loggingService = previousLogging
+            Log.logFilter = previousFilter
+            StubURLProtocol.reset()
+        }
+
+        for status in [199, 200, 204, 299, 300, 400, 500] {
+            StubURLProtocol.reset()
+            StubURLProtocol.responseStatusCode = status
+            let service = makeStubbedService()
+            let success = (200..<300).contains(status)
+            let message = "Feedback request \(success ? "completed" : "failed") with statusCode=\(status)"
+            let expectedLevel: LogLevel = success ? .debug : .warning
+            let before = logging.entries.count
+
+            service.sendFeedback(data: ["xdm": ["conversation": ["turnID": "t-1"]]], token: "private-token")
+            await waitForCondition(timeout: 3) { logging.entries.count > before }
+
+            let entry = try XCTUnwrap(logging.entries.last)
+            XCTAssertEqual(logging.entries.count, before + 1)
+            XCTAssertEqual(entry.level, expectedLevel)
+            XCTAssertEqual(entry.message, message)
+            XCTAssertFalse(entry.message.contains("private-token"))
+        }
     }
 
     func test_sendFeedback_networkError_isHandledWithoutCrashing() async {
@@ -993,14 +1132,221 @@ final class ConciergeChatServiceTests: XCTestCase {
         let payloadData = try service.createFeedbackPayload(data: data, token: "athlete-token-123")
         let payload = try JSONSerialization.jsonObject(with: payloadData) as! [String: Any]
 
-        XCTAssertNil((payload["xdm"] as? [String: Any])?["conversation"], "no conversation node was present")
+        let event = try XCTUnwrap(extractFirstEvent(from: payload))
+        let xdm = try XCTUnwrap(event["xdm"] as? [String: Any])
+        XCTAssertNotNil(xdm["identityMap"])
+        XCTAssertNil(xdm["conversation"], "no conversation node was present")
         let json = String(data: payloadData, encoding: .utf8) ?? ""
         XCTAssertFalse(json.contains("athlete-token-123"), "token omitted when there is no conversation node to attach to")
     }
 
+    // MARK: - Request-time XDM
+
+    func test_streamChat_timeContext_usesOneInstantAndNumericOffsets() async throws {
+        try await assertOutboundTimeContext(isFeedback: false)
+    }
+
+    func test_sendFeedback_timeContext_usesOneInstantAndNumericOffsets() async throws {
+        try await assertOutboundTimeContext(isFeedback: true)
+    }
+
+    private func assertOutboundTimeContext(isFeedback: Bool) async throws {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let timestamp = "2026-11-24T16:08:58.985Z"
+        let date = try XCTUnwrap(formatter.date(from: timestamp))
+        let cases: [(minutes: Int, localTime: String)] = [
+            (0, "2026-11-24T16:08:58.985+00:00"),
+            (330, "2026-11-24T21:38:58.985+05:30"),
+            (-480, "2026-11-24T08:08:58.985-08:00"),
+            (345, "2026-11-24T21:53:58.985+05:45"),
+            (-210, "2026-11-24T12:38:58.985-03:30"),
+            (840, "2026-11-25T06:08:58.985+14:00")
+        ]
+
+        for testCase in cases {
+            let calls = LockedBox(0)
+            let timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: testCase.minutes * 60))
+            let service = makeStubbedService(dateProvider: {
+                let count = calls.value
+                calls.value = count + 1
+                return date.addingTimeInterval(Double(count))
+            }, timeZoneProvider: { timeZone })
+            XCTAssertEqual(calls.value, 0, "Capture the instant at request construction, not service initialization.")
+
+            let xdm = try await captureOutboundXDM(service: service, isFeedback: isFeedback)
+            let placeContext = try XCTUnwrap(xdm["placeContext"] as? [String: Any])
+            XCTAssertEqual(calls.value, 1, "All time fields must use a single captured instant.")
+            XCTAssertEqual(xdm["timestamp"] as? String, timestamp)
+            XCTAssertEqual(placeContext["localTime"] as? String, testCase.localTime)
+            XCTAssertEqual(formatter.date(from: try XCTUnwrap(xdm["timestamp"] as? String)),
+                           formatter.date(from: try XCTUnwrap(placeContext["localTime"] as? String)))
+            let offset = try XCTUnwrap(placeContext["localTimezoneOffset"] as? NSNumber)
+            XCTAssertNotEqual(CFGetTypeID(offset), CFBooleanGetTypeID(), "The offset must be a JSON number, not a boolean.")
+            XCTAssertEqual(offset.doubleValue, Double(-testCase.minutes))
+        }
+    }
+
+    func test_outboundTimeContext_preservesCallerPlaceContextAndOverridesTimeFields() async throws {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = try XCTUnwrap(formatter.date(from: "2026-11-24T16:08:58.985Z"))
+        let timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 330 * 60))
+        let callerContexts: [[String: Any]] = [
+            ["countryCode": "US"],
+            ["countryCode": "US", "localTime": "caller-local-time"],
+            ["localTimezoneOffset": 90],
+            ["localTime": NSNull(), "localTimezoneOffset": NSNull()]
+        ]
+        for isFeedback in [false, true] {
+            for callerContext in callerContexts {
+                let service = makeStubbedService(dateProvider: { date }, timeZoneProvider: { timeZone })
+                let fields: [String: Any] = [
+                    "timestamp": "caller-timestamp",
+                    "placeContext": callerContext,
+                    "identityMap": ["ECID": [["id": isFeedback ? "ecid-123" : "cannot-override"]]],
+                    "commerce": ["order": ["purchaseID": "purchase-1"]]
+                ]
+
+                let xdm = try await captureOutboundXDM(service: service, isFeedback: isFeedback, fields: fields)
+                let placeContext = try XCTUnwrap(xdm["placeContext"] as? [String: Any])
+                XCTAssertEqual(xdm["timestamp"] as? String, formatter.string(from: date))
+                var expectedContext: [String: Any] = [
+                    "localTime": "2026-11-24T21:38:58.985+05:30",
+                    "localTimezoneOffset": -330
+                ]
+                expectedContext.merge(callerContext) { _, caller in caller }
+                expectedContext["localTime"] = "2026-11-24T21:38:58.985+05:30"
+                expectedContext["localTimezoneOffset"] = -330
+                XCTAssertEqual(placeContext as NSDictionary, expectedContext as NSDictionary)
+                XCTAssertEqual(xdm["commerce"] as? NSDictionary, fields["commerce"] as? NSDictionary)
+                let identityMap = try XCTUnwrap(xdm["identityMap"] as? [String: Any])
+                XCTAssertEqual((identityMap["ECID"] as? [[String: Any]])?.first?["id"] as? String, "ecid-123")
+            }
+        }
+    }
+
+    func test_requestTimeFieldsOverrideHeldTimestampAndRefreshOnEachTurn() async throws {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let dates = try ["2026-01-15T16:08:58.985Z", "2026-07-15T16:08:58.985Z"].map {
+            try XCTUnwrap(formatter.date(from: $0))
+        }
+        let timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        var capturedDate = dates[0]
+        let fields: [String: Any] = [
+            "timestamp": "2020-01-01T00:00:00.000Z",
+            "placeContext": [
+                "localTime": "stale-local-time",
+                "localTimezoneOffset": 330,
+                "geo": ["city": "Boston"]
+            ]
+        ]
+
+        for (index, date) in dates.enumerated() {
+            capturedDate = date
+            let service = makeStubbedService(dateProvider: { capturedDate }, timeZoneProvider: { timeZone })
+            let xdm = try await awaitPayloadXDM(service: service, fields: fields)
+            let placeContext = try XCTUnwrap(xdm["placeContext"] as? [String: Any])
+            XCTAssertEqual(xdm["timestamp"] as? String, formatter.string(from: date))
+            XCTAssertEqual(placeContext["localTimezoneOffset"] as? Int, index == 0 ? 480 : 420)
+            XCTAssertEqual(placeContext["localTime"] as? String, index == 0
+                           ? "2026-01-15T08:08:58.985-08:00" : "2026-07-15T09:08:58.985-07:00")
+            XCTAssertEqual((placeContext["geo"] as? [String: Any])?["city"] as? String, "Boston")
+        }
+    }
+
+    private func awaitPayloadXDM(service: ConciergeChatService, fields: [String: Any]) async throws -> [String: Any] {
+        try await captureOutboundXDM(service: service, isFeedback: false, fields: fields)
+    }
+
+    func test_outboundTimeContext_truncatesToMillisecondsBeforeDSTBoundary() async throws {
+        let formatter = ISO8601DateFormatter()
+        let boundary = try XCTUnwrap(formatter.date(from: "2026-03-08T10:00:00Z"))
+        let timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let cases: [(offset: TimeInterval, timestamp: String, localTime: String, localTimezoneOffset: Int)] = [
+            (-0.0001, "2026-03-08T09:59:59.999Z", "2026-03-08T01:59:59.999-08:00", 480),
+            (0, "2026-03-08T10:00:00.000Z", "2026-03-08T03:00:00.000-07:00", 420)
+        ]
+
+        for isFeedback in [false, true] {
+            for testCase in cases {
+                let service = makeStubbedService(dateProvider: { boundary.addingTimeInterval(testCase.offset) },
+                                                 timeZoneProvider: { timeZone })
+                let xdm = try await captureOutboundXDM(service: service, isFeedback: isFeedback)
+                let placeContext = try XCTUnwrap(xdm["placeContext"] as? [String: Any])
+
+                XCTAssertEqual(xdm["timestamp"] as? String, testCase.timestamp)
+                XCTAssertEqual(placeContext["localTime"] as? String, testCase.localTime)
+                XCTAssertEqual(placeContext["localTimezoneOffset"] as? Int, testCase.localTimezoneOffset)
+            }
+        }
+    }
+
+    func test_payloadTimeContext_isFreshPerRequestAndUsesOffsetAtCapturedDate() throws {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let dates = try ["2026-01-15T16:08:58.985Z", "2026-07-15T16:08:58.985Z"].map {
+            try XCTUnwrap(formatter.date(from: $0))
+        }
+        let timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        var capturedDate = dates[0]
+        let service = makeStubbedService(dateProvider: { capturedDate }, timeZoneProvider: { timeZone })
+
+        for isFeedback in [false, true] {
+            for (index, date) in dates.enumerated() {
+                capturedDate = date
+                let data = try isFeedback
+                    ? service.createFeedbackPayload(data: ["xdm": ["conversation": ["turnID": "t-1"]]])
+                    : service.createChatPayload(query: "hello")
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let xdm = try XCTUnwrap(extractFirstEvent(from: payload)?["xdm"] as? [String: Any])
+                let placeContext = try XCTUnwrap(xdm["placeContext"] as? [String: Any])
+                XCTAssertEqual(xdm["timestamp"] as? String, formatter.string(from: date))
+                XCTAssertEqual(placeContext["localTimezoneOffset"] as? Int, index == 0 ? 480 : 420)
+                XCTAssertEqual(placeContext["localTime"] as? String, index == 0
+                               ? "2026-01-15T08:08:58.985-08:00" : "2026-07-15T09:08:58.985-07:00")
+            }
+        }
+        service.invalidateTransportForIdentityReset()
+    }
+
+    private func captureOutboundXDM(
+        service: ConciergeChatService,
+        isFeedback: Bool,
+        fields: [String: Any] = [:]
+    ) async throws -> [String: Any] {
+        StubURLProtocol.reset()
+        defer { service.invalidateTransportForIdentityReset() }
+        if isFeedback {
+            var xdm = fields
+            xdm["conversation"] = ["turnID": "t-1", "feedback": ["source": "end-user"]]
+            service.sendFeedback(data: ["xdm": xdm], token: nil)
+        } else {
+            service.streamChat("hello", token: nil, extraXDMFields: fields,
+                               onChunk: { _ in }, onComplete: { _ in })
+        }
+        await waitForCondition(timeout: 3) { StubURLProtocol.count == 1 }
+        let request = try XCTUnwrap(StubURLProtocol.last)
+        let json: Any
+        if let body = request.httpBody {
+            json = try JSONSerialization.jsonObject(with: body)
+        } else {
+            let stream = try XCTUnwrap(request.httpBodyStream)
+            stream.open()
+            defer { stream.close() }
+            json = try JSONSerialization.jsonObject(with: stream)
+        }
+        let payload = try XCTUnwrap(json as? [String: Any])
+        return try XCTUnwrap(extractFirstEvent(from: payload)?["xdm"] as? [String: Any])
+    }
+
     // MARK: - Stubbed-network helpers
 
-    private func makeStubbedService() -> ConciergeChatService {
+    private func makeStubbedService(
+        dateProvider: @escaping () -> Date = Date.init,
+        timeZoneProvider: @escaping () -> TimeZone = { .current }
+    ) -> ConciergeChatService {
         let model = ConciergeConfiguration(consentCollectValue: "y",
                                            datastream: "ds-123",
                                            ecid: "ecid-123",
@@ -1008,7 +1354,8 @@ final class ConciergeChatServiceTests: XCTestCase {
                                            surfaces: ["web://test.adobe.com/surface"])
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.protocolClasses = [StubURLProtocol.self]
-        return ConciergeChatService(configuration: model, urlSessionConfiguration: sessionConfig)
+        return ConciergeChatService(configuration: model, urlSessionConfiguration: sessionConfig,
+                                    dateProvider: dateProvider, timeZoneProvider: timeZoneProvider)
     }
 
     private func waitForCondition(timeout: TimeInterval, _ condition: @escaping () -> Bool) async {
@@ -1020,13 +1367,14 @@ final class ConciergeChatServiceTests: XCTestCase {
 }
 
 /// Intercepts requests from an injected `URLSessionConfiguration` so tests can drive the service's
-/// request path without real networking. Captures requests (thread-safe) and returns an empty 200.
+/// request path without real networking. Captures requests (thread-safe) and defaults to an empty 200.
 private final class StubURLProtocol: URLProtocol {
     private static let lock = NSLock()
     private static var requests: [URLRequest] = []
     private static var _shouldFail = false
     private static var _shouldHold = false
     private static var _stoppedCount = 0
+    private static var _responseStatusCode = 200
     private var held = false
 
     static func reset() {
@@ -1035,6 +1383,7 @@ private final class StubURLProtocol: URLProtocol {
         _shouldFail = false
         _shouldHold = false
         _stoppedCount = 0
+        _responseStatusCode = 200
         lock.unlock()
     }
     static var count: Int { lock.lock(); defer { lock.unlock() }; return requests.count }
@@ -1048,6 +1397,10 @@ private final class StubURLProtocol: URLProtocol {
         get { lock.lock(); defer { lock.unlock() }; return _shouldHold }
         set { lock.lock(); defer { lock.unlock() }; _shouldHold = newValue }
     }
+    static var responseStatusCode: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _responseStatusCode }
+        set { lock.lock(); defer { lock.unlock() }; _responseStatusCode = newValue }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -1056,6 +1409,7 @@ private final class StubURLProtocol: URLProtocol {
         StubURLProtocol.lock.lock()
         StubURLProtocol.requests.append(request)
         let shouldFail = StubURLProtocol._shouldFail
+        let responseStatusCode = StubURLProtocol._responseStatusCode
         held = StubURLProtocol._shouldHold
         StubURLProtocol.lock.unlock()
 
@@ -1065,7 +1419,7 @@ private final class StubURLProtocol: URLProtocol {
             return
         }
         if let url = request.url,
-           let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
+           let response = HTTPURLResponse(url: url, statusCode: responseStatusCode, httpVersion: nil, headerFields: nil) {
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         }
         client?.urlProtocol(self, didLoad: Data())
@@ -1082,6 +1436,29 @@ private final class StubURLProtocol: URLProtocol {
     }
 }
 
+private final class FeedbackResponseLogging: NSObject, Logging {
+    struct Entry {
+        let level: LogLevel
+        let message: String
+    }
+
+    private let lock = NSLock()
+    private var recordedEntries: [Entry] = []
+
+    var entries: [Entry] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedEntries
+    }
+
+    func log(level: LogLevel, label: String, message: String) {
+        guard message.hasPrefix("Feedback request ") else { return }
+        lock.lock()
+        recordedEntries.append(Entry(level: level, message: message))
+        lock.unlock()
+    }
+}
+
 /// Thread-safe box for capturing a callback value from a background task in a test.
 private final class LockedBox<T>: @unchecked Sendable {
     private let lock = NSLock()
@@ -1090,5 +1467,291 @@ private final class LockedBox<T>: @unchecked Sendable {
     var value: T {
         get { lock.lock(); defer { lock.unlock() }; return _value }
         set { lock.lock(); defer { lock.unlock() }; _value = newValue }
+    }
+}
+
+// MARK: - SSE framing
+
+/// Serves a fixed SSE body split into the given fragments, one `didLoad` per fragment, the way a
+/// large response reaches URLSession across several network reads.
+private final class FragmentedSSEURLProtocol: URLProtocol {
+    static var fragments: [Data] = []
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        if let url = request.url,
+           let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) {
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        }
+        for fragment in Self.fragments {
+            client?.urlProtocol(self, didLoad: fragment)
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class PausedSSEURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {}
+    override func stopLoading() {}
+}
+
+final class ConciergeChatServiceSSEFramingTests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        NativeCardRegistry.resetForTesting()
+        NativeCardRegistry.register(rendererId: "test.sse") { _, _, _ in AnyView(EmptyView()) }
+    }
+
+    override func tearDown() {
+        NativeCardRegistry.resetForTesting()
+        super.tearDown()
+    }
+
+    func test_streamChat_withoutRenderersKeepsLegacyDeliveryFraming() {
+        NativeCardRegistry.resetForTesting()
+        let service = makeService(protocolClass: PausedSSEURLProtocol.self)
+        let session = URLSession(configuration: .ephemeral)
+        defer {
+            service.invalidateTransportForIdentityReset()
+            session.invalidateAndCancel()
+        }
+        var messages: [String] = []
+        service.streamChat("q", token: nil, onChunk: { messages.append($0.response?.message ?? "") },
+                           onComplete: { _ in })
+        let task = session.dataTask(with: URL(string: "https://test.example.com")!)
+
+        let immediate = event("legacy", state: "in-progress").dropLast(2)
+        service.urlSession(session, dataTask: task, didReceive: Data(immediate.utf8))
+        XCTAssertEqual(messages, ["legacy"], "Legacy delivery does not wait for a newline")
+
+        let fragmented = Data(event("fragmented", state: "completed").utf8)
+        let midpoint = fragmented.count / 2
+        service.urlSession(session, dataTask: task, didReceive: fragmented.prefix(midpoint))
+        service.urlSession(session, dataTask: task, didReceive: fragmented.dropFirst(midpoint))
+        XCTAssertEqual(messages, ["legacy"], "Legacy delivery does not reassemble partial lines")
+    }
+
+    func test_streamChat_withoutRenderersDeliversOpaqueCustomAndAdjacentProduct() {
+        NativeCardRegistry.resetForTesting()
+        let service = makeService(protocolClass: PausedSSEURLProtocol.self)
+        let session = URLSession(configuration: .ephemeral)
+        defer {
+            service.invalidateTransportForIdentityReset()
+            session.invalidateAndCancel()
+        }
+        var elements: [MultimodalElement] = []
+        service.streamChat("q", token: nil, onChunk: {
+            elements = $0.response?.multimodalElements?.elements ?? []
+        }, onComplete: { _ in })
+        let task = session.dataTask(with: URL(string: "https://test.example.com")!)
+        let body = #"""
+        data: {"handle":[{"payload":[{"state":"completed","response":{"message":"done","multimodalElements":{"elements":[{"type":"custom","rendererId":"missing","id":42,"entity_info":{"productName":"Opaque"}},{"type":"product","entity_info":{"productName":"Visible"}}]}}}]}]}
+
+
+        """#
+        service.urlSession(session, dataTask: task, didReceive: Data(body.utf8))
+        XCTAssertEqual(elements.count, 2)
+        guard elements.count == 2 else { return }
+        XCTAssertNil(elements[0].entityInfo)
+        XCTAssertEqual((elements[0].rawElement["entity_info"] as? [String: Any])?["productName"] as? String, "Opaque")
+        XCTAssertEqual(elements[1].entityInfo?.productName, "Visible")
+    }
+
+    func test_streamChat_withoutRenderersKeepsLegacyLineSizeBehavior() {
+        NativeCardRegistry.resetForTesting()
+        let service = makeService(protocolClass: PausedSSEURLProtocol.self)
+        let session = URLSession(configuration: .ephemeral)
+        defer {
+            service.invalidateTransportForIdentityReset()
+            session.invalidateAndCancel()
+        }
+        var messageLength: Int?
+        service.streamChat("q", token: nil, onChunk: { messageLength = $0.response?.message.count },
+                           onComplete: { _ in })
+        let task = session.dataTask(with: URL(string: "https://test.example.com")!)
+        let message = String(repeating: "x", count: 9 * 1024 * 1024)
+        service.urlSession(session, dataTask: task, didReceive: Data(event(message, state: "completed").utf8))
+        XCTAssertEqual(messageLength, message.count)
+    }
+
+    func test_streamChat_keepsFramingModeUntilTheTaskEnds() {
+        NativeCardRegistry.resetForTesting()
+        let service = makeService(protocolClass: PausedSSEURLProtocol.self)
+        let session = URLSession(configuration: .ephemeral)
+        defer {
+            service.invalidateTransportForIdentityReset()
+            session.invalidateAndCancel()
+        }
+        var messages: [String] = []
+        service.streamChat("q", token: nil, onChunk: { messages.append($0.response?.message ?? "") },
+                           onComplete: { _ in })
+        let first = session.dataTask(with: URL(string: "https://test.example.com/first")!)
+        let second = session.dataTask(with: URL(string: "https://test.example.com/second")!)
+        service.urlSession(session, dataTask: first,
+                           didReceive: Data(event("before", state: "in-progress").dropLast(2).utf8))
+        NativeCardRegistry.register(rendererId: "test.late") { _, _, _ in AnyView(EmptyView()) }
+        service.urlSession(session, dataTask: first,
+                           didReceive: Data(event("after", state: "completed").dropLast(2).utf8))
+
+        let nextEvent = Data(event("native", state: "completed").utf8)
+        let midpoint = nextEvent.count / 2
+        service.urlSession(session, dataTask: second, didReceive: nextEvent.prefix(midpoint))
+        service.urlSession(session, dataTask: second, didReceive: nextEvent.dropFirst(midpoint))
+        XCTAssertEqual(messages, ["before", "after", "native"])
+    }
+
+    func test_streamChat_nativeFramingSeparatesInterleavedTaskBuffers() {
+        let service = makeService(protocolClass: PausedSSEURLProtocol.self)
+        let session = URLSession(configuration: .ephemeral)
+        defer {
+            service.invalidateTransportForIdentityReset()
+            session.invalidateAndCancel()
+        }
+        var messages: [String] = []
+        service.streamChat("q", token: nil, onChunk: { messages.append($0.response?.message ?? "") },
+                           onComplete: { _ in })
+        let first = session.dataTask(with: URL(string: "https://test.example.com/first")!)
+        let second = session.dataTask(with: URL(string: "https://test.example.com/second")!)
+        let firstEvent = Data(event("first", state: "completed").utf8)
+        let midpoint = firstEvent.count / 2
+        service.urlSession(session, dataTask: first, didReceive: firstEvent.prefix(midpoint))
+        service.urlSession(session, dataTask: second, didReceive: Data(event("second", state: "completed").utf8))
+        service.urlSession(session, dataTask: first, didReceive: firstEvent.dropFirst(midpoint))
+        XCTAssertEqual(messages, ["second", "first"])
+    }
+
+    func test_streamChat_nativeFramingSupportsCarriageReturnLineEndings() {
+        let first = event("first", state: "in-progress").replacingOccurrences(of: "\n", with: "\r")
+        let second = event("second", state: "completed").replacingOccurrences(of: "\n", with: "\r\n")
+        let secondData = Data(second.utf8)
+        let carriageReturn = secondData.firstIndex(of: UInt8(ascii: "\r"))!
+        FragmentedSSEURLProtocol.fragments = [
+            Data(first.utf8), secondData.prefix(carriageReturn + 1), secondData.dropFirst(carriageReturn + 1)
+        ]
+        let completed = expectation(description: "carriage-return streams completed")
+        var messages: [String] = []
+        let service = makeService()
+        service.streamChat("q", token: nil, onChunk: { messages.append($0.response?.message ?? "") },
+                           onComplete: { error in
+            XCTAssertNil(error)
+            completed.fulfill()
+        })
+        wait(for: [completed], timeout: 3)
+        XCTAssertEqual(messages, ["first", "second"])
+    }
+
+    /// Like the dev SDK and Android, a line larger than 8 MiB is processed in full, not dropped.
+    func test_streamChat_reassemblesLargeLinesWithoutSizeLimit() {
+        let large = String(repeating: "x", count: 9 * 1024 * 1024)
+        let first = Data(event(large, state: "in-progress").utf8)
+        let last = Data(event("done", state: "completed").dropLast(2).utf8)
+        FragmentedSSEURLProtocol.fragments = [first.prefix(64), first.dropFirst(64), last.prefix(10), last.dropFirst(10)]
+        let completed = expectation(description: "large-line stream completed")
+        completed.assertForOverFulfill = true
+        var messages: [String] = []
+        let service = makeService()
+        service.streamChat("q", token: nil, onChunk: { messages.append($0.response?.message ?? "") },
+                           onComplete: { error in
+            XCTAssertNil(error)
+            completed.fulfill()
+        })
+        wait(for: [completed], timeout: 10)
+        XCTAssertEqual(messages, [large, "done"])
+    }
+
+    func test_streamChat_preservesExactNumbersAndRejectsInexactNativeElements() {
+        let body = #"""
+        data: {"handle":[{"payload":[{"state":"completed","response":{"message":"done","multimodalElements":{"elements":[
+        {"type":"custom","rendererId":"test.sse","value":1.23456789012345678901234567890123456789},
+        {"type":"custom","rendererId":"test.sse","value":1.0000000000000000000000000000000000000001,"entity_info":{"productName":"Fallback"}},
+        {"type":"custom","rendererId":"test.sse","value":42}]}}}]}]}
+
+
+        """#
+        let data = Data((body.components(separatedBy: .newlines).joined() + "\n\n").utf8)
+        FragmentedSSEURLProtocol.fragments = [data.prefix(150), data.dropFirst(150)]
+        let completed = expectation(description: "source-aware native response completed")
+        var elements: [MultimodalElement] = []
+        let service = makeService()
+        service.streamChat("q", token: nil, onChunk: {
+            elements = $0.response?.multimodalElements?.elements ?? []
+        }, onComplete: { error in
+            XCTAssertNil(error)
+            completed.fulfill()
+        })
+        wait(for: [completed], timeout: 3)
+        XCTAssertEqual(elements.count, 3)
+        guard elements.count == 3 else { return }
+        XCTAssertEqual(elements[0].rawElement["value"] as? NSDecimalNumber,
+                       NSDecimalNumber(string: "1.23456789012345678901234567890123456789"))
+        XCTAssertFalse(elements[1].hasCompleteRawElement)
+        XCTAssertNil(elements[1].entityInfo)
+        XCTAssertEqual(elements[2].rawElement["value"] as? Int, 42)
+    }
+
+    private func makeService(protocolClass: AnyClass = FragmentedSSEURLProtocol.self) -> ConciergeChatService {
+        let model = ConciergeConfiguration(consentCollectValue: "y",
+                                           datastream: "ds-123",
+                                           ecid: "ecid-123",
+                                           server: "test.example.com",
+                                           surfaces: ["web://test.adobe.com/surface"])
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [protocolClass]
+        return ConciergeChatService(configuration: model, urlSessionConfiguration: sessionConfig)
+    }
+
+    private func event(_ message: String, state: String) -> String {
+        "data: {\"handle\":[{\"payload\":[{\"conversationId\":\"c1\",\"state\":\"\(state)\",\"response\":{\"message\":\"\(message)\"}}]}]}\n\n"
+    }
+
+    /// A large event (ex: a native card payload) split mid-line and mid-character must still decode.
+    func test_streamChat_reassemblesEventsSplitAcrossReads() {
+        let body = Data((event("Card title with ü", state: "in-progress")
+                         + event("done", state: "completed")).utf8)
+        let umlaut = body.firstIndex(of: 0xC3)! // first byte of the two-byte "ü"
+        let cuts = [10, umlaut + 1, body.count / 2 + 3]
+        var fragments: [Data] = []
+        var start = 0
+        for cut in cuts + [body.count] {
+            fragments.append(body.subdata(in: start..<cut))
+            start = cut
+        }
+        FragmentedSSEURLProtocol.fragments = fragments
+
+        var messages: [String] = []
+        let completed = expectation(description: "stream completed")
+        let service = makeService()
+        service.streamChat("view-menu", token: nil, onChunk: { payload in
+            messages.append(payload.response?.message ?? "")
+        }, onComplete: { error in
+            XCTAssertNil(error)
+            completed.fulfill()
+        })
+        wait(for: [completed], timeout: 3)
+
+        XCTAssertEqual(messages, ["Card title with ü", "done"])
+    }
+
+    /// A final event the server closes without a trailing newline is still delivered.
+    func test_streamChat_deliversUnterminatedFinalEvent() {
+        var body = event("last", state: "completed")
+        body.removeLast(2)
+        FragmentedSSEURLProtocol.fragments = [Data(body.utf8)]
+
+        var messages: [String] = []
+        let completed = expectation(description: "stream completed")
+        makeService().streamChat("q", token: nil, onChunk: { payload in
+            messages.append(payload.response?.message ?? "")
+        }, onComplete: { _ in completed.fulfill() })
+        wait(for: [completed], timeout: 3)
+
+        XCTAssertEqual(messages, ["last"])
     }
 }

@@ -79,11 +79,31 @@ The theme JSON file contains these top-level keys:
 | `text` | Localized UI strings (copy) |
 | `arrays` | Welcome examples and feedback options |
 | `assets` | Icon and image assets |
+| `components` | Component-level overrides (currently feedback notes field visibility) |
 | `theme` | Visual styling tokens (CSS variables) |
+| `cssVariables` | Optional app-owned variables retained in encoded theme round trips |
 
 ---
 
 ## Value Formats
+
+### App-owned CSS variables
+
+Unknown `--`-prefixed variables in the theme object are retained in
+`ConciergeTheme.cssVariables` for native app card renderers, not applied to SDK views.
+Each unknown key with a string or numeric value is logged at debug level, whether it's retained
+or ignored, so a misspelled SDK token is easy to spot.
+Keys and values are trimmed; blank values are ignored. Numeric JSON values of unknown keys become
+strings here: whole-number values such as `140` become `"140"` and fractional values
+such as `0.5` become `"0.5"`. Booleans are ignored. Known keys still require string
+values, as before.
+At most 256 distinct keys with at most 512 characters per key/value are retained;
+an existing key can still be overwritten at the limit. Known variables remain in the
+typed theme API and are not duplicated here.
+The same validation applies to the top-level `cssVariables` dictionary used in
+encoded theme round trips. Invalid entries are ignored; non-string values and
+malformed dictionaries generate warnings. CSS variables in `theme` take precedence
+over retained entries. An empty dictionary is omitted when encoding a theme.
 
 Understanding the value formats used throughout this document.
 
@@ -298,21 +318,57 @@ Feature toggles and interaction configuration.
 | `behavior.feedback.thumbsPlacement` | string | `"inline"` | Placement of thumbs up/down buttons. `"inline"` places them beside the sources accordion header. `"below"` places them below the header with a "Was this helpful?" label. |
 | `behavior.feedback.showCloseButton` | boolean\|null | `null` | X close button visibility. `null` = shown for `"action"`, hidden for `"modal"`. |
 | `behavior.feedback.showCancelButton` | boolean\|null | `null` | Cancel button visibility. `null` = shown for `"modal"`, hidden for `"action"`. Both set to `false` is honored — Submit and (in action mode) drag-down still dismiss. |
+| `components.feedback.positiveNotesEnabled` | boolean | `true` | Show the free-form Notes field in the positive feedback dialog. Only applies to `"modal"` display mode. |
+| `components.feedback.negativeNotesEnabled` | boolean | `true` | Show the free-form Notes field in the negative feedback dialog. Only applies to `"modal"` display mode. |
 
 > **Note:** The notes field is only available in `"modal"` display mode, gated by `components.feedback.positiveNotesEnabled` / `negativeNotesEnabled`.
+
+Both notes flags default to `true`. Set both to `false` to hide the free-form Notes field while keeping the feedback options and submission buttons. Partial overrides are supported, and the flags are preserved when a theme is encoded and decoded again. Each flag is decoded independently — a malformed value for one flag falls back to `true` without discarding a valid value for the other, and unrelated malformed component styles do not discard them. Other component styles continue to be derived from the canonical theme tokens.
+
+In modal mode, the form content scrolls while Submit and Cancel (when enabled) remain outside the scrolling area above the keyboard. Tap Done in the keyboard toolbar or tap the modal backdrop to dismiss the keyboard without closing the feedback form.
 
 ### Citations
 
 | JSON Key | Type | Default | Description |
 |----------|------|---------|-------------|
 | `behavior.citations.showLinkIcon` | boolean | `false` | When `true`, shows an external link icon next to citation URLs in the sources list. |
+| `behavior.citations.showCitationNumbers` | boolean | `true` | When `false`, hides the inline citation number badges in the message text. The "Sources" section below the message still appears. |
 
 ### Privacy Notice
 
 | JSON Key | Type | Default | Description |
 |----------|------|---------|-------------|
-| `behavior.privacyNotice.title` | string | `"Privacy Notice"` | Privacy dialog title |
-| `behavior.privacyNotice.text` | string | `"Privacy notice text."` | Privacy notice content |
+| `behavior.privacyNotice.title` | string | `"Privacy Notice"` | Inline privacy notice heading; a blank title hides the heading |
+| `behavior.privacyNotice.text` | string | `""` | Privacy notice content with optional `{Label}` link placeholders; absent, empty, or whitespace-only text hides the notice |
+| `behavior.privacyNotice.links` | array | `[]` | Links with `text` and `url`, matching `{Label}` placeholders by exact `text`; uses the same format as `disclaimer.links` |
+| `behavior.privacyNotice.presentation` | string | `"inline"` | `"inline"` shows the full notice; `"collapsible"` starts collapsed and expands in place |
+| `behavior.privacyNotice.summary` | string | `""` | Optional approved summary for the collapsed notice; blank uses a line-limited preview |
+| `behavior.privacyNotice.collapsedMaxLines` | positive integer | `3` | Maximum preview lines when no summary is provided; short notices have no toggle |
+| `behavior.privacyNotice.readMoreLabel` | string | `"Read more"` | Localizable expansion button label |
+| `behavior.privacyNotice.showLessLabel` | string | `"Show less"` | Localizable collapse button label |
+
+The informational notice appears above the first submitted user query (typed, voice, or welcome
+suggestion) and remains in scrolling history after errors or chat hide/show. Drafts and app-only
+data handoffs do not trigger it; it does not collect consent or block submission.
+
+Any non-blank `text` displays the notice, so remove or clear placeholder copy (for example, the
+earlier template value `"Privacy notice text."`) before upgrading. Supply approved privacy copy.
+Missing or null fields use the defaults above; HTML and Markdown
+are not interpreted. Links follow the disclaimer's `{Label}` format, use
+`--message-concierge-link-color`, and route like inline message links (host `handleLink` first,
+then universal link, in-app web view, or system), tracked with link-click origin `privacyNotice`.
+Unmatched labels render without braces. The card uses the concierge message background, a border
+derived from `--message-concierge-text`, and the card radius; no privacy-specific CSS
+tokens are added.
+
+Use `"presentation": "collapsible"` to opt in without changing existing themes. Supply an
+approved `summary` to keep essential information visible; summaries are not truncated.
+Without a summary, the full text is previewed with an ellipsis only when it exceeds
+`collapsedMaxLines`. Expansion pushes subsequent messages down; collapse restores the compact
+card. There is no automatic animation or modal. Links become interactive in the full notice,
+using the same routing and tracking as inline notices. Supply translated button labels in the
+theme. Invalid presentation values, nonpositive line limits, and incorrect field types fail
+theme decoding. The Demo theme includes sample copy for local testing, not production legal copy.
 
 ### Example
 
@@ -358,11 +414,18 @@ Feature toggles and interaction configuration.
       "showCancelButton": null
     },
     "citations": {
-      "showLinkIcon": false
+      "showLinkIcon": false,
+      "showCitationNumbers": true
     },
     "privacyNotice": {
       "title": "Privacy Notice",
-      "text": "Privacy notice text."
+      "text": "Read our {Privacy Policy}.",
+      "links": [
+        {
+          "text": "Privacy Policy",
+          "url": "https://www.example.com/privacy"
+        }
+      ]
     }
   }
 }
@@ -378,8 +441,8 @@ Legal disclaimer text with embedded links.
 |----------|------|---------|-------------|
 | `disclaimer.text` | string | `"AI responses may be inaccurate..."` | Disclaimer text with `{placeholders}` for links |
 | `disclaimer.links` | array | `[]` | Array of link objects; each item has string properties `text` and `url`. |
-| `disclaimer.links[].text` | string | `""` | Link display text (matches placeholder) |
-| `disclaimer.links[].url` | string | `""` | Link URL |
+| `disclaimer.links[].text` | string | `""` | Link display text (matches placeholder); missing defaults to empty |
+| `disclaimer.links[].url` | string | `""` | Link URL; missing or invalid renders the label as plain text |
 
 ### Example
 
@@ -589,6 +652,16 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
 |--------------|----------------|------|---------|-------------|
 | `--font-family` | `typography.fontFamily` | `String` | `""` (system font) | Font family name |
 | `--line-height-body` | `typography.lineHeight` | `CGFloat` | `1.0` | Line height multiplier |
+| `--message-font-size` | `typography.fontSize` | `CGFloat` | `16` | Message body text size (px) |
+| `--message-font-weight` | `typography.fontWeight` | `CodableFontWeight` | `regular` | Message body text weight (`100`–`900`, `normal`, `bold`) |
+| `--message-concierge-link-font-weight` | `typography.linkFontWeight` | `CodableFontWeight?` | `nil` (inherits body weight) | Inline hyperlink text weight in concierge messages |
+| `--message-concierge-link-underline` | `typography.linkUnderline` | `Bool` | `true` | Whether inline hyperlinks are underlined (WCAG 1.4.1) |
+
+### App-owned native card variables
+
+| CSS Variable | Swift Property | Type | Default | Description |
+|--------------|----------------|------|---------|-------------|
+| `--myapp-accent-color` (example) | `cssVariables["--myapp-accent-color"]` | `String?` | `nil` | Unrecognized CSS key retained for a host renderer; parsing and defaults are host-owned |
 
 ### Colors - Primary
 
@@ -646,6 +719,7 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
 | CSS Variable | Swift Property | Type | Default | Description |
 |--------------|----------------|------|---------|-------------|
 | `--input-send-icon-color` | `colors.input.sendIconColor` | `Color?` | `nil` | Default send button icon tint |
+| `--input-clear-icon-color` | `colors.input.clearIconColor` | `Color?` | `nil` | Clear (X) icon tint beside send when text is entered. Falls back to black. Set to `"#FFFFFF"` for a white icon on dark input backgrounds |
 | `--input-send-arrow-icon-color` | `colors.input.sendArrowIconColor` | `Color?` | `nil` | Arrow-style send button arrow color |
 | `--input-send-arrow-background-color` | `colors.input.sendArrowBackgroundColor` | `Color?` | `nil` | Arrow-style send button circle background |
 | `--input-send-arrow-background-gradient-start-color` | `colors.input.sendArrowBackgroundGradient` | `Color?` | `nil` | Arrow-style send button circle gradient start color. See [Gradients](#gradients). |
@@ -757,11 +831,12 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
 | CSS Variable | Swift Property | Type | Default | Description |
 |--------------|----------------|------|---------|-------------|
 | `--message-border-radius` | `layout.messageBorderRadius` | `CGFloat` | `10` | Message bubble corner radius |
-| `--message-padding` | `layout.messagePadding` | `Padding` | `8px 16px` | Message content padding |
+| `--message-padding` | `layout.messagePadding` | `Padding` | `8px 16px` | User and agent message content padding. Beside an agent icon, agent messages use only its top/bottom values and keep leading/trailing at 0, even when this token is set. This preserves existing themes. |
+| `--agent-message-padding` | `layout.agentMessagePadding` | `Padding?` | `nil` | Optional agent-only override, applied on all sides with or without an agent icon. Does not change user bubbles. When unset, agents keep the `--message-padding` behavior above. Setting this token opts into a visible agent layout change; sources, chips, cards and CTAs remain aligned to the bubble edge, not the padded text. |
 | `--message-max-width` | `layout.messageMaxWidth` | `CGFloat?` | `nil` | Max message width |
 | `--markdown-block-spacing` | `layout.markdownBlockSpacing` | `CGFloat?` | `8` | Vertical spacing between top-level Markdown blocks; falls back to 8 when omitted |
-| `--agent-icon-size` | `layout.agentIconSize` | `CGFloat` | `39` | Diameter of the agent icon in points. When set, product cards and prompt suggestion chips are automatically offset to align with the agent message text column. |
-| `--agent-icon-spacing` | `layout.agentIconSpacing` | `CGFloat` | `12` | Horizontal gap in points between the agent icon and the message bubble. Contributes to the text column offset applied to product cards and prompt suggestion chips. |
+| `--agent-icon-size` | `layout.agentIconSize` | `CGFloat` | `39` | Diameter of the agent icon in points. The icon slot is always reserved, even if the asset fails to load. Product cards, carousels, CTA buttons and prompt suggestion chips are offset to align with the agent message bubble's leading edge. |
+| `--agent-icon-spacing` | `layout.agentIconSpacing` | `CGFloat` | `12` | Horizontal gap in points between the agent icon and the message bubble. Contributes to the bubble-edge offset applied to product cards, carousels, CTA buttons and prompt suggestion chips. |
 
 ### Layout - Chat
 
@@ -898,6 +973,8 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
 
 ## Complete Example
 
+This example opts into agent-only padding with `--agent-message-padding`. Omit that token to preserve the existing agent layout: beside an icon, only the top/bottom values of `--message-padding` apply and leading/trailing remain 0. User padding is unaffected by the agent-only token.
+
 ```json
 {
   "metadata": {
@@ -946,11 +1023,18 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
       "showCancelButton": null
     },
     "citations": {
-      "showLinkIcon": false
+      "showLinkIcon": false,
+      "showCitationNumbers": true
     },
     "privacyNotice": {
       "title": "Privacy Notice",
-      "text": "Privacy notice text."
+      "text": "",
+      "links": [],
+      "presentation": "inline",
+      "summary": "",
+      "collapsedMaxLines": 3,
+      "readMoreLabel": "Read more",
+      "showLessLabel": "Show less"
     }
   },
   "disclaimer": {
@@ -1001,7 +1085,14 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
       "company": ""
     }
   },
+  "components": {
+    "feedback": {
+      "positiveNotesEnabled": true,
+      "negativeNotesEnabled": true
+    }
+  },
   "theme": {
+    "--myapp-accent-color": "",
     "--welcome-input-order": "3",
     "--welcome-cards-order": "2",
     "--font-family": "",
@@ -1046,6 +1137,7 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
     "--message-concierge-link-color": "#274DEA",
     "--message-border-radius": "10px",
     "--message-padding": "8px 16px",
+    "--agent-message-padding": "8px 16px",
     "--message-max-width": "100%",
     "--markdown-block-spacing": "8px",
     "--chat-interface-max-width": "768px",
@@ -1130,6 +1222,7 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
     "--cta-button-icon-size": "16px",
     "--header-title-font-size": "18px",
     "--input-send-icon-color": "",
+    "--input-clear-icon-color": "",
     "--input-send-arrow-icon-color": "",
     "--input-send-arrow-background-color": "",
     "--input-send-arrow-background-gradient-start-color": "",
@@ -1211,11 +1304,18 @@ This section documents which properties are fully implemented, partially impleme
 | `behavior.feedback.showCloseButton` | ✅ | Toggles the top-right X close button in FeedbackOverlayView; defaults by `displayMode` when `null` |
 | `behavior.feedback.showCancelButton` | ✅ | Toggles the Cancel button in FeedbackOverlayView; defaults by `displayMode` when `null` |
 | `behavior.citations.showLinkIcon` | ✅ | Controls external link icon visibility in SourceRowView |
+| `behavior.citations.showCitationNumbers` | ✅ | Controls inline citation number badge rendering in BasicMessageView; Sources list unaffected |
 | `behavior.chat.messageAlignment` | ✅ | Controls message horizontal alignment |
 | `behavior.chat.messageWidth` | ✅ | Controls max message width |
 | `behavior.chat.userMessageBubbleStyle` | ✅ | Controls user bubble shape (`"balloon"` = speech bubble with squared-off bottom-right; default = fully rounded) |
-| `behavior.privacyNotice.title` | ⚠️ | Parsed but no privacy dialog implemented |
-| `behavior.privacyNotice.text` | ⚠️ | Parsed but no privacy dialog implemented |
+| `behavior.privacyNotice.title` | ✅ | PrivacyNoticeView heading above the first user query |
+| `behavior.privacyNotice.text` | ✅ | PrivacyNoticeView body; blank text hides the notice |
+| `behavior.privacyNotice.links` | ✅ | LinkedTextFormatter renders links in PrivacyNoticeView; taps route through ConciergeLinkHandler |
+| `behavior.privacyNotice.presentation` | ✅ | PrivacyNoticeView opt-in inline expansion |
+| `behavior.privacyNotice.summary` | ✅ | PrivacyNoticeView authored collapsed summary |
+| `behavior.privacyNotice.collapsedMaxLines` | ✅ | PrivacyNoticeView measured overflow preview |
+| `behavior.privacyNotice.readMoreLabel` | ✅ | PrivacyNoticeView expansion button |
+| `behavior.privacyNotice.showLessLabel` | ✅ | PrivacyNoticeView collapse button |
 
 ### Disclaimer
 
@@ -1272,12 +1372,22 @@ This section documents which properties are fully implemented, partially impleme
 |----------|--------|-------|
 | `assets.icons.company` | ✅ | Rendered as circular icon to the left of agent text message bubbles |
 
+### Theme Tokens - App-owned native cards
+
+| CSS Variable | Status | Notes |
+|--------------|--------|-------|
+| `--myapp-accent-color` (example) | ✅ | Retained by `ThemeCSSMapper` in `ConciergeTheme.cssVariables`; host-owned, not consumed by SDK views. |
+
 ### Theme Tokens - Typography
 
 | CSS Variable | Status | Notes |
 |--------------|--------|-------|
 | `--font-family` | ✅ | Used in ChatView, ComposerEditingView |
 | `--line-height-body` | ✅ | Used in ChatMessageView for basic message bubble line spacing |
+| `--message-font-size` | ✅ | Message body text size in BasicMessageView |
+| `--message-font-weight` | ✅ | Message body text weight in BasicMessageView |
+| `--message-concierge-link-font-weight` | ✅ | Inline link weight in MarkdownBlockView.styleLinkText |
+| `--message-concierge-link-underline` | ✅ | Inline link underline in MarkdownText |
 
 ### Theme Tokens - Colors
 
@@ -1327,6 +1437,7 @@ This section documents which properties are fully implemented, partially impleme
 | `--feedback-cancel-button-border-color` | ✅ | Used in FeedbackOverlayView Cancel button |
 | `--disclaimer-color` | ✅ | Used in ComposerDisclaimer via components.disclaimer.textColor |
 | `--input-send-icon-color` | ✅ | Used in ComposerSendButtonStyle |
+| `--input-clear-icon-color` | ✅ | Used in ComposerEditingView for the clear (X) icon |
 | `--input-send-arrow-icon-color` | ✅ | Used in ComposerEditingView for arrow-style send button |
 | `--input-send-arrow-background-color` | ✅ | Used in ComposerEditingView for arrow-style send button |
 | `--input-send-arrow-background-gradient-start-color` | ✅ | Used in ComposerEditingView for arrow-style send button gradient |
@@ -1383,7 +1494,8 @@ This section documents which properties are fully implemented, partially impleme
 | `--input-button-border-radius` | ✅ | Used in ComposerSendButtonStyle |
 | `--input-box-shadow` | ✅ | Used in ChatComposer |
 | `--message-border-radius` | ✅ | Used in ChatMessageView, SourcesListView |
-| `--message-padding` | ✅ | Used in ChatMessageView |
+| `--message-padding` | ✅ | Used in `BasicMessageView`; agent leading/trailing stay 0 beside an icon unless `--agent-message-padding` overrides them |
+| `--agent-message-padding` | ✅ | Optional agent-only padding in `BasicMessageView`; preserves legacy layout when unset |
 | `--message-max-width` | ✅ | Used in ChatMessageView |
 | `--markdown-block-spacing` | ✅ | Used in MarkdownBlockView; falls back to 8 when omitted |
 | `--chat-interface-max-width` | ✅ | Used in ChatView |
@@ -1455,7 +1567,7 @@ This section documents which properties are fully implemented, partially impleme
 | `--cta-button-font-size` | ✅ | Used in CtaButtonView |
 | `--cta-button-font-weight` | ✅ | Used in CtaButtonView |
 | `--cta-button-icon-size` | ✅ | Used in CtaButtonView |
-| `--agent-icon-size` | ✅ | Diameter of the agent icon in points; default 39 |
+| `--agent-icon-size` | ✅ | Diameter of the agent icon in points; default 39. Slot reserved even if the asset fails to load (`BasicMessageView`) |
 | `--agent-icon-spacing` | ✅ | Horizontal spacing between the agent icon and message bubble in points; default 12 |
 
 ### Unsupported CSS Variables
