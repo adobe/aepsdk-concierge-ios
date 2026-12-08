@@ -24,12 +24,6 @@ on:
         required: true
         default: true
 
-      pod-publish-extensions:
-        description: 'Publish AEPBrandConcierge to Cocoapods.'
-        type: boolean
-        required: true
-        default: false
-
 jobs:
   release:
     permissions:
@@ -38,7 +32,8 @@ jobs:
     with:
       tag: ${{ github.event.inputs.tag }}
       create-github-release: ${{ github.event.inputs.create-github-release == 'true' && 'AEPBrandConcierge' || '' }}
-      pod-publish-extensions: ${{ github.event.inputs.pod-publish-extensions == 'true' && 'AEPBrandConcierge' || '' }}
+      # CocoaPods trunk is read-only; the reusable workflow requires an explicit empty input.
+      pod-publish-extensions: ''
       version-validation-paths: >
         AEPBrandConcierge.xcodeproj/project.pbxproj, 
         AEPBrandConcierge/Sources/Core/ConciergeConstants.swift,

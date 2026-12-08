@@ -97,6 +97,59 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
         XCTAssertEqual(spoken, ["Spoken"], "Native rows are never spoken")
     }
 
+    func testLongTranscriptRendersOnlyNearbyCardsAndDoesNotRepeatSpeechOnScroll() throws {
+        var renderCount = 0
+        NativeCardRegistry.register(rendererId: "test.lazy.row") { _, _, _ in
+            renderCount += 1
+            return AnyView(Color.clear.frame(height: 80))
+        }
+        let controller = ChatController(configuration: nil,
+            chatService: MockChatService(configuration: ConciergeConfiguration()), speechCapturer: nil, speaker: nil)
+        let cardJSON = (0..<120).map {
+            #"{"type":"custom","rendererId":"test.lazy.row","id":"card-\#($0)"}"#
+        }.joined(separator: ",")
+        let elements = try CardJSONValue.decode([MultimodalElement].self, from: Data("[\(cardJSON)]".utf8))
+        controller.renderElementsForTesting(elements, turnId: UUID(), payload: streamPayload(state: "completed"))
+        XCTAssertEqual(controller.messages.count, 120)
+
+        let reply = Message(template: .basic(isUserMessage: false),
+                            shouldSpeakMessage: true, messageBody: "Speak once")
+        var spoken: [String] = []
+        let list = MessageListView(messages: [reply] + controller.messages,
+                                   isInputFocused: .constant(false), onSpeak: { spoken.append($0) })
+            .environment(\.conciergeNativeCardStore, controller.nativeCards)
+        let window = showInWindow(list)
+        defer { window.isHidden = true }
+
+        XCTAssertEqual(spoken, ["Speak once"])
+        XCTAssertLessThan(renderCount, 60, "Off-screen cards should not invoke their renderers")
+        let initiallyRendered = renderCount
+
+        func findScrollView(in view: UIView) -> UIScrollView? {
+            if let scrollView = view as? UIScrollView { return scrollView }
+            return view.subviews.lazy.compactMap { findScrollView(in: $0) }.first
+        }
+        let scrollView = try XCTUnwrap(findScrollView(in: window.rootViewController!.view))
+        XCTAssertGreaterThan(scrollView.contentSize.height, scrollView.bounds.height * 2)
+        scrollView.setContentOffset(CGPoint(x: 0, y: scrollView.contentSize.height - scrollView.bounds.height),
+                                    animated: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertGreaterThan(renderCount, initiallyRendered, "Scrolling should materialize new cards")
+        scrollView.setContentOffset(.zero, animated: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(spoken, ["Speak once"], "Reappearing rows must not replay text-to-speech")
+
+        let reopened = MessageListView(messages: controller.messages, scrollToLastOnAppear: true,
+                                       isInputFocused: .constant(false), onSpeak: { _ in })
+            .environment(\.conciergeNativeCardStore, controller.nativeCards)
+        window.rootViewController = UIHostingController(rootView: reopened)
+        window.rootViewController?.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let reopenedScrollView = try XCTUnwrap(findScrollView(in: window.rootViewController!.view))
+        XCTAssertGreaterThan(reopenedScrollView.contentOffset.y, reopenedScrollView.contentSize.height / 2,
+                             "Reopened conversations should jump to their latest row")
+    }
+
     /// `isStale` is reserved and currently always `false`, so renderers only ever receive `false`.
     /// An identity reset removes a card together with its row, and a removed card doesn't render again.
     func testRenderersAlwaysReceiveIsStaleFalseAcrossIdentityReset() throws {
