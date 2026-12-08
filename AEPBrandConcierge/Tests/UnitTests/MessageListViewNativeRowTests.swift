@@ -99,8 +99,12 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
 
     func testLongTranscriptRendersOnlyNearbyCardsAndDoesNotRepeatSpeechOnScroll() throws {
         var renderCount = 0
-        NativeCardRegistry.register(rendererId: "test.lazy.row") { _, _, _ in
+        var renderedLastCard = false
+        NativeCardRegistry.register(rendererId: "test.lazy.row") { element, _, _ in
             renderCount += 1
+            if element["id"] as? String == "card-119" {
+                renderedLastCard = true
+            }
             return AnyView(Color.clear.frame(height: 80))
         }
         let controller = ChatController(configuration: nil,
@@ -113,17 +117,18 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
         XCTAssertEqual(controller.messages.count, 120)
 
         let reply = Message(template: .basic(isUserMessage: false),
-                            shouldSpeakMessage: true, messageBody: "Speak once")
+                            shouldSpeakMessage: false, messageBody: "Speak once")
+        controller.messages.insert(reply, at: 0)
         var spoken: [String] = []
-        let list = MessageListView(messages: [reply] + controller.messages,
-                                   isInputFocused: .constant(false), onSpeak: { spoken.append($0) })
-            .environment(\.conciergeNativeCardStore, controller.nativeCards)
-        let window = showInWindow(list)
+        let window = showInWindow(TranscriptHost(controller: controller, onSpeak: { spoken.append($0) }))
         defer { window.isHidden = true }
 
-        XCTAssertEqual(spoken, ["Speak once"])
+        XCTAssertTrue(spoken.isEmpty)
         XCTAssertLessThan(renderCount, 60, "Off-screen cards should not invoke their renderers")
         let initiallyRendered = renderCount
+        controller.messages[0].shouldSpeakMessage = true
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(spoken.isEmpty, "Completing the already-visible reply does not reappear its row")
 
         func findScrollView(in view: UIView) -> UIScrollView? {
             if let scrollView = view as? UIScrollView { return scrollView }
@@ -137,17 +142,16 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
         XCTAssertGreaterThan(renderCount, initiallyRendered, "Scrolling should materialize new cards")
         scrollView.setContentOffset(.zero, animated: false)
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        XCTAssertEqual(spoken, ["Speak once"], "Reappearing rows must not replay text-to-speech")
+        XCTAssertTrue(spoken.isEmpty, "A completed reply must not start speaking when revisited")
 
         let reopened = MessageListView(messages: controller.messages, scrollToLastOnAppear: true,
                                        isInputFocused: .constant(false), onSpeak: { _ in })
             .environment(\.conciergeNativeCardStore, controller.nativeCards)
+        renderedLastCard = false
         window.rootViewController = UIHostingController(rootView: reopened)
         window.rootViewController?.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        let reopenedScrollView = try XCTUnwrap(findScrollView(in: window.rootViewController!.view))
-        XCTAssertGreaterThan(reopenedScrollView.contentOffset.y, reopenedScrollView.contentSize.height / 2,
-                             "Reopened conversations should jump to their latest row")
+        XCTAssertTrue(renderedLastCard, "Reopened conversations should render their latest row")
     }
 
     /// `isStale` is reserved and currently always `false`, so renderers only ever receive `false`.
@@ -191,9 +195,10 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
 /// A transcript bound to its controller, the way `ChatView` hosts it.
 private struct TranscriptHost: View {
     @ObservedObject var controller: ChatController
+    var onSpeak: (String) -> Void = { _ in }
 
     var body: some View {
-        MessageListView(messages: controller.messages, isInputFocused: .constant(false), onSpeak: { _ in })
+        MessageListView(messages: controller.messages, isInputFocused: .constant(false), onSpeak: onSpeak)
             .environment(\.conciergeNativeCardStore, controller.nativeCards)
     }
 }

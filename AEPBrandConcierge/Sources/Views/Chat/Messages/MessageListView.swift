@@ -32,7 +32,7 @@ struct MessageListView: View {
     /// message), since both look structurally identical.
     var chatState: ChatState = .idle
     @Binding var isInputFocused: Bool
-    // Lazy rows can reappear when scrolled back into view; don't replay their speech.
+    // Record first appearance before speech is enabled so recycled rows cannot speak later.
     @State private var spokenMessageIDs: Set<UUID> = []
     let onSpeak: (String) -> Void
     var onSuggestionTap: ((String) -> Void)?
@@ -166,9 +166,10 @@ struct MessageListView: View {
         }
         .padding(horizontalPadding(for: message))
         .onAppear {
-            guard case .template = message.content, message.shouldSpeakMessage,
-                  let messageBody = message.messageBody,
-                  spokenMessageIDs.insert(message.id).inserted else { return }
+            guard case .template = message.content,
+                  spokenMessageIDs.insert(message.id).inserted,
+                  message.shouldSpeakMessage,
+                  let messageBody = message.messageBody else { return }
             onSpeak(messageBody)
         }
     }
