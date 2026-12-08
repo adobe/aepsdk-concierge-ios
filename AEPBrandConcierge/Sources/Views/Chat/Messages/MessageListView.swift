@@ -32,6 +32,7 @@ struct MessageListView: View {
     /// message), since both look structurally identical.
     var chatState: ChatState = .idle
     @Binding var isInputFocused: Bool
+    // Lazy rows can reappear when scrolled back into view; don't replay their speech.
     @State private var spokenMessageIDs: Set<UUID> = []
     let onSpeak: (String) -> Void
     var onSuggestionTap: ((String) -> Void)?
