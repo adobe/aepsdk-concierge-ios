@@ -1,6 +1,5 @@
 # Adobe Experience Platform - Brand Concierge extension for iOS
 
-[![Cocoapods](https://img.shields.io/github/v/release/adobe/aepsdk-concierge-ios?label=CocoaPods&logo=apple&logoColor=white&color=orange&sort=semver)](https://cocoapods.org/pods/AEPBrandConcierge)
 [![SPM](https://img.shields.io/github/v/release/adobe/aepsdk-concierge-ios?label=SPM&logo=apple&logoColor=white&color=orange&sort=semver)](https://github.com/adobe/aepsdk-concierge-ios/releases)
 
 Adobe Brand Concierge. Guide customer journeys with personalized, conversational discovery.

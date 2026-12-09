@@ -32,6 +32,8 @@ struct MessageListView: View {
     /// message), since both look structurally identical.
     var chatState: ChatState = .idle
     @Binding var isInputFocused: Bool
+    // Record first appearance before speech is enabled so recycled rows cannot speak later.
+    @State private var spokenMessageIDs: Set<UUID> = []
     let onSpeak: (String) -> Void
     var onSuggestionTap: ((String) -> Void)?
     var onWelcomePromptSuggestionTap: ((String) -> Void)?
@@ -73,7 +75,7 @@ struct MessageListView: View {
 
     @ViewBuilder
     private func messageStack(geometry: GeometryProxy) -> some View {
-        VStack(spacing: 12) {
+        LazyVStack(spacing: 12) {
             ForEach(Array(transcriptRows.enumerated()), id: \.element.id) { index, row in
                 let message = row.message
                 // showHeader: insert a "Suggestions" label above the first chip in a group
@@ -164,7 +166,9 @@ struct MessageListView: View {
         }
         .padding(horizontalPadding(for: message))
         .onAppear {
-            guard case .template = message.content, message.shouldSpeakMessage,
+            guard case .template = message.content,
+                  spokenMessageIDs.insert(message.id).inserted,
+                  message.shouldSpeakMessage,
                   let messageBody = message.messageBody else { return }
             onSpeak(messageBody)
         }

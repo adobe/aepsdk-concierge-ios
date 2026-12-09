@@ -68,6 +68,8 @@ Then add the products to the target's dependencies:
 
 ### CocoaPods
 
+[CocoaPods trunk is read-only](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). These instructions apply to previously published versions; use Swift Package Manager for new AEPBrandConcierge releases.
+
 Add the following to the app's `Podfile`:
 
 ```ruby
