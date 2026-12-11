@@ -18,14 +18,31 @@ struct ComposerDisclaimer: View {
 
     var onLinkTap: ((URL) -> Void)?
 
+    private var alignment: (text: TextAlignment, frame: Alignment) {
+        Self.resolvedAlignment(theme.layout.disclaimerTextAlign)
+    }
+
     var body: some View {
         Text(attributedDisclaimerText)
             .font(.system(size: theme.components.disclaimer.fontSize, weight: theme.components.disclaimer.fontWeight.toSwiftUIFontWeight()))
+            .multilineTextAlignment(alignment.text)
+            .frame(maxWidth: .infinity, alignment: alignment.frame)
             .fixedSize(horizontal: false, vertical: true)
             .environment(\.openURL, OpenURLAction { url in
                 onLinkTap?(url)
                 return .systemAction
             })
+    }
+
+    static func resolvedAlignment(_ alignment: ConciergeTextAlignment?) -> (text: TextAlignment, frame: Alignment) {
+        switch alignment ?? .center {
+        case .leading:
+            return (.leading, .leading)
+        case .center:
+            return (.center, .center)
+        case .trailing:
+            return (.trailing, .trailing)
+        }
     }
 
     private var attributedDisclaimerText: AttributedString {
