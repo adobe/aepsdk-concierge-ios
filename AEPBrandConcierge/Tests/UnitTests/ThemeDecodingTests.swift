@@ -31,6 +31,15 @@ final class ThemeDecodingTests: XCTestCase {
         // Then
         XCTAssertNotNil(theme, "Theme should decode successfully from theme-default.json")
     }
+
+    func test_messageColors_legacyInitializerLeavesHeadingUnset() {
+        let legacyInitializer: (CodableColor, CodableColor, CodableColor?, CodableColor, CodableColor) -> ConciergeMessageColors =
+            ConciergeMessageColors.init(userBackground:userText:conciergeBackground:conciergeText:conciergeLink:)
+        let color = CodableColor(Color.black)
+        let colors = legacyInitializer(color, color, nil, color, color)
+
+        XCTAssertNil(colors.conciergeHeading)
+    }
     
     // MARK: - Metadata Decoding Tests
     
