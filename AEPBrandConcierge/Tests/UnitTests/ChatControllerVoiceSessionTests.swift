@@ -10,6 +10,7 @@
  governing permissions and limitations under the License.
  */
 
+import SwiftUI
 import UIKit
 import XCTest
 import AEPCore
@@ -403,12 +404,35 @@ final class ChatControllerVoiceSessionTests: XCTestCase {
         XCTAssertEqual(controller.messages[1].sources?.map(\.url), ["https://example.com"])
         XCTAssertFalse(controller.messages[1].feedbackEligible, "a voice reply has no payload to send feedback on")
         XCTAssertFalse(controller.messages[1].isStreamComplete)
-        guard case .productCard(let card) = controller.messages[2].template else { return XCTFail("expected a product card") }
+        guard case .template(.productCard(let card)) = controller.messages[2].content else { return XCTFail("expected a product card") }
         XCTAssertEqual(card.title, "Runner")
-        guard case .ctaButton(let action) = controller.messages[3].template else { return XCTFail("expected a CTA") }
+        guard case .template(.ctaButton(let action)) = controller.messages[3].content else { return XCTFail("expected a CTA") }
         XCTAssertEqual(action.text, "Shop")
         XCTAssertEqual(controller.messages.suffix(2).map(suggestionText), ["Red ones", "Blue ones"])
         XCTAssertEqual(events.map(\.name), [ConciergeConstants.TrackingEvent.Name.CARDS_RENDERED])
+    }
+
+    func test_turnEnd_skipsRegisteredNativeCards_andKeepsSuggestionsAsChips() {
+        NativeCardRegistry.register(rendererId: "test.voice") { _, _, _ in AnyView(EmptyView()) }
+        defer { NativeCardRegistry.resetForTesting() }
+        let controller = makeController()
+        startListening(controller)
+
+        userSays("Book", isFinal: true)
+        transport.receive(json: [
+            "event": "ui_payload",
+            "multimodalElements": ["elements": [
+                ["id": "c1", "type": "custom", "rendererId": "test.voice", "entity_info": ["slot": "10:00"]],
+                ["id": "cta", "type": "ctaButton", "entity_info": ["primary": ["text": "Book", "url": "https://example.com/book"]]]
+            ]],
+            "promptSuggestions": ["Later"]
+        ])
+        transport.receive(json: ["event": "turn_completed", "fullText": "Here is a slot"])
+
+        XCTAssertFalse(controller.messages.contains { $0.nativeCardId != nil }, "a voice turn has no payload to tie a native card to")
+        guard case .template(.ctaButton(let action)) = controller.messages[2].content else { return XCTFail("expected a CTA") }
+        XCTAssertEqual(action.text, "Book")
+        XCTAssertEqual(controller.messages.last.flatMap(suggestionText), "Later")
     }
 
     func test_failedTurn_replacesTheReplyWithTheCopy_andStillRendersThePayload() {
@@ -1055,12 +1079,12 @@ final class ChatControllerVoiceSessionTests: XCTestCase {
     }
 
     private func suggestionText(_ message: Message) -> String? {
-        if case .promptSuggestion(let text) = message.template { return text }
+        if case .template(.promptSuggestion(let text)) = message.content { return text }
         return nil
     }
 
     private func isUserMessage(_ message: Message) -> Bool {
-        if case .basic(let isUser) = message.template { return isUser }
+        if case .template(.basic(let isUser)) = message.content { return isUser }
         return false
     }
 

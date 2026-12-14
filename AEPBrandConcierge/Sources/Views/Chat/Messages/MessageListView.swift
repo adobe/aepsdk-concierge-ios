@@ -35,6 +35,8 @@ struct MessageListView: View {
     /// Voice leaves `chatState` idle, so this is its gate for `shouldFillRemainingHeight`.
     var voiceScrollAnchorId: UUID?
     @Binding var isInputFocused: Bool
+    // Record first appearance before speech is enabled so recycled rows cannot speak later.
+    @State private var spokenMessageIDs: Set<UUID> = []
     let onSpeak: (String) -> Void
     var onSuggestionTap: ((String) -> Void)?
     var onWelcomePromptSuggestionTap: ((String) -> Void)?
@@ -76,7 +78,7 @@ struct MessageListView: View {
 
     @ViewBuilder
     private func messageStack(geometry: GeometryProxy) -> some View {
-        VStack(spacing: 12) {
+        LazyVStack(spacing: 12) {
             ForEach(Array(transcriptRows.enumerated()), id: \.element.id) { index, row in
                 let message = row.message
                 // showHeader: insert a "Suggestions" label above the first chip in a group
@@ -88,8 +90,8 @@ struct MessageListView: View {
                             .foregroundColor(theme.colors.message.conciergeText.color)
                         Spacer()
                     }
-                    .padding(.leading, horizontalPadding(for: message.template).leading)
-                    .padding(.trailing, horizontalPadding(for: message.template).trailing)
+                    .padding(.leading, horizontalPadding(for: message).leading)
+                    .padding(.trailing, horizontalPadding(for: message).trailing)
                     .padding(.bottom, -4)
                 }
 
@@ -129,26 +131,49 @@ struct MessageListView: View {
         }
     }
 
+    @ViewBuilder
     private func messageView(_ message: Message) -> some View {
-        ChatMessageView(
-            messageId: message.id,
-            template: message.template,
-            messageBody: message.messageBody,
-            sources: message.sources,
-            linkHints: message.linkHints,
-            promptSuggestions: message.promptSuggestions,
-            feedbackSentiment: message.feedbackSentiment,
-            feedbackEligible: message.feedbackEligible,
-            isStreamComplete: message.isStreamComplete,
-            onSuggestionTap: onSuggestionTap,
-            onWelcomePromptSuggestionTap: onWelcomePromptSuggestionTap,
-            onCtaButtonTap: onCtaButtonTap
-        )
-        .padding(horizontalPadding(for: message.template))
-        .onAppear {
-            if message.shouldSpeakMessage, let messageBody = message.chatMessageView().messageBody {
-                onSpeak(messageBody)
+        if let suggestions = attachedSuggestions(for: message) {
+            VStack(alignment: .leading, spacing: 8) {
+                rowView(message)
+                // Laid out like standalone suggestion rows, whatever insets the card row uses.
+                AttachedPromptSuggestionsView(suggestions: suggestions, onSuggestionTap: onSuggestionTap)
+                    .padding(horizontalPadding(for: .promptSuggestion(text: "")))
             }
+        } else {
+            rowView(message)
+        }
+    }
+
+    private func rowView(_ message: Message) -> some View {
+        Group {
+            switch message.content {
+            case .nativeCard(let cardId):
+                NativeCardView(cardId: cardId)
+            case .template(let template):
+                ChatMessageView(
+                    messageId: message.id,
+                    template: template,
+                    messageBody: message.messageBody,
+                    sources: message.sources,
+                    linkHints: message.linkHints,
+                    promptSuggestions: message.promptSuggestions,
+                    feedbackSentiment: message.feedbackSentiment,
+                    feedbackEligible: message.feedbackEligible,
+                    isStreamComplete: message.isStreamComplete,
+                    onSuggestionTap: onSuggestionTap,
+                    onWelcomePromptSuggestionTap: onWelcomePromptSuggestionTap,
+                    onCtaButtonTap: onCtaButtonTap
+                )
+            }
+        }
+        .padding(horizontalPadding(for: message))
+        .onAppear {
+            guard case .template = message.content,
+                  spokenMessageIDs.insert(message.id).inserted,
+                  message.shouldSpeakMessage,
+                  let messageBody = message.messageBody else { return }
+            onSpeak(messageBody)
         }
     }
 
@@ -170,8 +195,19 @@ struct MessageListView: View {
     var privacyNoticeIndex: Int? {
         guard privacyNotice.hasContent else { return nil }
         return messages.firstIndex {
-            if case .basic(isUserMessage: true) = $0.template { return true }
+            if case .template(.basic(isUserMessage: true)) = $0.content { return true }
             return false
+        }
+    }
+
+    /// Prompt suggestions the SDK attached to a card row of a response that rendered a native card.
+    func attachedSuggestions(for message: Message) -> [String]? {
+        guard let suggestions = message.promptSuggestions, !suggestions.isEmpty else { return nil }
+        switch message.content {
+        case .nativeCard, .template(.productCard), .template(.carouselGroup):
+            return suggestions
+        case .template:
+            return nil
         }
     }
 
@@ -221,11 +257,29 @@ struct MessageListView: View {
         return EdgeInsets(top: 0, leading: h, bottom: 0, trailing: h)
     }
 
+    private func horizontalPadding(for message: Message) -> EdgeInsets {
+        switch message.content {
+        case .template(let template):
+            return horizontalPadding(for: template)
+        case .nativeCard:
+            guard theme.hasAgentIcon else {
+                let horizontal = theme.layout.chatHistoryPadding + Self.scrollContentBasePadding
+                return EdgeInsets(top: 0, leading: horizontal, bottom: 0, trailing: horizontal)
+            }
+            return EdgeInsets(
+                top: 0,
+                leading: theme.layout.chatHistoryPadding + theme.layout.agentTextIndent,
+                bottom: 0,
+                trailing: theme.layout.chatHistoryPadding + Self.scrollContentBasePadding
+            )
+        }
+    }
+
     /// Returns true when the message at `index` is a `promptSuggestion` and the preceding message is not.
     private func isFirstInSuggestionGroup(at index: Int) -> Bool {
-        guard case .promptSuggestion = messages[index].template else { return false }
+        guard case .template(.promptSuggestion) = messages[index].content else { return false }
         if index == 0 { return true }
-        if case .promptSuggestion = messages[index - 1].template { return false }
+        if case .template(.promptSuggestion) = messages[index - 1].content { return false }
         return true
     }
 
@@ -250,8 +304,7 @@ struct MessageListView: View {
         guard chatState == .processing,
               messages.indices.contains(index),
               index == messages.count - 1,
-              case .basic(let isUserMessage) = messages[index].template,
-              !isUserMessage
+              case .template(.basic(isUserMessage: false)) = messages[index].content
         else { return false }
 
         // Either the placeholder sits directly below this turn's anchor, or - for a handoff with no
@@ -259,7 +312,10 @@ struct MessageListView: View {
         // the anchor to scroll against, so the scroll clamps part-way.
         if isTurnAnchor(at: index - 1) || isTurnAnchor(at: index) { return true }
 
-        guard let lastUserIndex = messages.lastIndex(where: { if case .basic(true) = $0.template { return true }; return false })
+        guard let lastUserIndex = messages.lastIndex(where: {
+            if case .template(.basic(isUserMessage: true)) = $0.content { return true }
+            return false
+        })
         else { return false }
         return lastUserIndex == index - 1
     }
@@ -270,7 +326,7 @@ struct MessageListView: View {
               let anchorIndex = messages.firstIndex(where: { $0.id == anchorId })
         else { return false }
         return messages[(anchorIndex + 1)...].allSatisfy {
-            if case .basic(isUserMessage: false) = $0.template { return true }
+            if case .template(.basic(isUserMessage: false)) = $0.content { return true }
             return false
         }
     }

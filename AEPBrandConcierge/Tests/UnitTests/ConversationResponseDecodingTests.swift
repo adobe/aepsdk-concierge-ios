@@ -10,6 +10,7 @@
  governing permissions and limitations under the License.
  */
 
+import SwiftUI
 import XCTest
 @testable import AEPBrandConcierge
 
@@ -270,6 +271,122 @@ final class ConversationResponseDecodingTests: XCTestCase {
         XCTAssertNil(element.thumbnailHeight)
     }
 
+    // MARK: - ActionButton summary
+
+    private func decodeAction(primaryJSON: String) throws -> ActionButton? {
+        let json = """
+        { "type": "ctaButton", "id": "cta-1", "entity_info": { "primary": \(primaryJSON) } }
+        """.data(using: .utf8)!
+        return try JSONDecoder().decode(MultimodalElement.self, from: json).entityInfo?.primary
+    }
+
+    func test_actionButton_decodesAndTrimsSummary() throws {
+        let action = try XCTUnwrap(decodeAction(primaryJSON: """
+        {
+            "text": "Chat now",
+            "url": "https://www.example.com/live-chat",
+            "summary": "  The customer asked about a refund.  ",
+            "handoff": "abc123",
+            "priority": 2,
+            "nested": { "a": "b" }
+        }
+        """))
+
+        XCTAssertEqual(action.text, "Chat now")
+        XCTAssertEqual(action.url, "https://www.example.com/live-chat")
+        XCTAssertEqual(action.summary, "The customer asked about a refund.")
+    }
+
+    func test_actionButton_missingSummary_decodesAsNil() throws {
+        let action = try XCTUnwrap(decodeAction(primaryJSON: #"{ "text": "Chat now", "url": "https://www.example.com/live-chat" }"#))
+
+        XCTAssertNil(action.summary)
+    }
+
+    func test_actionButton_blankOrNonStringSummary_decodesAsNil() throws {
+        for summary in [#""   ""#, #""""#, #""\n\t""#, "null", "42", "1.5", "true", #"{ "a": "b" }"#, #"["x"]"#, "[]", "{}"] {
+            let action = try XCTUnwrap(
+                decodeAction(primaryJSON: #"{ "text": "Chat now", "url": "https://www.example.com/live-chat", "summary": \#(summary) }"#),
+                "summary=\(summary)"
+            )
+            XCTAssertEqual(action.text, "Chat now", "summary=\(summary)")
+            XCTAssertEqual(action.url, "https://www.example.com/live-chat", "summary=\(summary)")
+            XCTAssertNil(action.summary, "summary=\(summary)")
+        }
+    }
+
+    func test_actionButton_primaryNotAnObject_decodesAsNil() throws {
+        XCTAssertNil(try decodeAction(primaryJSON: #""https://www.example.com/live-chat""#))
+    }
+
+    func test_actionButton_productCardActionsWithSummary_decodeUnchanged() throws {
+        let json = """
+        {
+            "id": "product-1",
+            "entity_info": {
+                "productName": "Product",
+                "primary": { "text": "Buy", "url": "https://primary.example.com", "summary": "s" },
+                "secondary": { "text": "Learn more", "url": "https://secondary.example.com?a=1", "summary": "s" }
+            }
+        }
+        """.data(using: .utf8)!
+
+        let element = try JSONDecoder().decode(MultimodalElement.self, from: json)
+
+        XCTAssertEqual(element.entityInfo?.productName, "Product")
+        XCTAssertEqual(element.entityInfo?.primary?.text, "Buy")
+        XCTAssertEqual(element.entityInfo?.primary?.url, "https://primary.example.com")
+        XCTAssertEqual(element.entityInfo?.secondary?.text, "Learn more")
+        XCTAssertEqual(element.entityInfo?.secondary?.url, "https://secondary.example.com?a=1")
+    }
+
+    func test_actionButton_init_normalizesSummary() {
+        XCTAssertNil(ActionButton(text: "Chat", url: "https://example.com").summary)
+        XCTAssertNil(ActionButton(text: "Chat", url: "https://example.com", summary: "   ").summary)
+        XCTAssertEqual(ActionButton(text: "Chat", url: "https://example.com", summary: " hi ").summary, "hi")
+    }
+
+    func test_actionButton_printing_hidesSummaryText() {
+        let action = ActionButton(text: "Chat", url: "https://example.com", summary: "secret summary")
+        var dumped = ""
+        dump(MessageTemplate.ctaButton(action), to: &dumped)
+
+        let outputs = [
+            "\(action)",
+            String(describing: action),
+            String(reflecting: action),
+            String(describing: MessageTemplate.ctaButton(action)),
+            String(reflecting: [action]),
+            dumped
+        ]
+
+        XCTAssertEqual("\(action)", "ActionButton(text: Chat, url: https://example.com, hasSummary: true)")
+        for output in outputs {
+            XCTAssertFalse(output.contains("secret summary"), output)
+            XCTAssertTrue(output.contains("hasSummary"), output)
+        }
+    }
+
+    func test_actionButton_printing_withoutSummary() {
+        XCTAssertEqual(
+            "\(ActionButton(text: "Chat", url: nil))",
+            "ActionButton(text: Chat, url: nil, hasSummary: false)"
+        )
+    }
+
+    func test_actionButton_encode_leavesOutSummary() throws {
+        let original = ActionButton(text: "Chat", url: "https://example.com", summary: "hi")
+
+        let data = try JSONEncoder().encode(original)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let decoded = try JSONDecoder().decode(ActionButton.self, from: data)
+
+        XCTAssertEqual(Set(json.keys), ["text", "url"])
+        XCTAssertEqual(decoded.text, "Chat")
+        XCTAssertEqual(decoded.url, "https://example.com")
+        XCTAssertNil(decoded.summary)
+    }
+
     func test_multimodalElements_encodeDecodeRoundtrip() throws {
         // Given
         let original = MultimodalElements(type: "cards", elements: [
@@ -486,5 +603,80 @@ final class ConversationResponseDecodingTests: XCTestCase {
         XCTAssertEqual(response.message, "Hi there")
         XCTAssertEqual(response.promptSuggestions, ["a", "b"])
         XCTAssertNil(response.voice)
+    }
+
+    // MARK: - Native card elements
+
+    func test_multimodalElement_registeredCustomTypeKeepsUnknownValuesAndInvalidBuiltInFields() throws {
+        let response = """
+        {"type":"custom","rendererId":"test.raw","entity_info":{"products":[{"id":3,"extra":null}],"primary":{"text":42}},
+        "unknown":{"flags":[true,false,null]},"id":42}
+        """
+        let element = try CardJSONValue.decode(MultimodalElement.self, from: Data(response.utf8))
+        XCTAssertNil(element.id)
+        XCTAssertEqual(element.type, "custom")
+        XCTAssertEqual(element.rendererId, "test.raw")
+        XCTAssertNil(element.entityInfo)
+        XCTAssertTrue(element.hasCompleteRawElement)
+        let info = try XCTUnwrap(element.rawElement["entity_info"] as? [String: Any])
+        XCTAssertTrue((info["products"] as? [[String: Any]])?[0]["extra"] is NSNull)
+        let nested = try XCTUnwrap(element.rawElement["unknown"] as? [String: Any])
+        XCTAssertTrue((nested["flags"] as? [Any])?[2] is NSNull)
+        let encoded = try JSONEncoder().encode(element)
+        XCTAssertNotNil(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    }
+
+    func test_debugLogDescription_omitsNativePayloadAndKeepsLegacyOutput() throws {
+        let nativeJSON = """
+        {"message":"hello","multimodalElements":{"elements":[
+        {"type":"custom","rendererId":"test.private","entity_info":{"customer":"sensitive-value"}}]}}
+        """
+        let native = try CardJSONValue.decode(ConversationResponse.self, from: Data(nativeJSON.utf8))
+        let description = try XCTUnwrap(native.debugLogDescription)
+        XCTAssertEqual(description, "[native card payload omitted]")
+        XCTAssertFalse(description.contains("sensitive-value"))
+
+        let legacyJSON = """
+        {"message":"hello","multimodalElements":{"elements":[
+        {"type":"product","entity_info":{"productName":"Visible product"}}]}}
+        """
+        let legacy = try CardJSONValue.decode(ConversationResponse.self, from: Data(legacyJSON.utf8))
+        let encoded = try JSONEncoder().encode(legacy)
+        let originalDescription = try XCTUnwrap(String(data: encoded, encoding: .utf8)).prettyPrintedJSON()
+        XCTAssertEqual(legacy.debugLogDescription, originalDescription)
+    }
+
+    func test_multimodalElement_plainDecoderKeepsCustomFieldsLenient() throws {
+        addTeardownBlock { NativeCardRegistry.resetForTesting() }
+        NativeCardRegistry.register(rendererId: "test.snapshot") { _, _, _ in AnyView(EmptyView()) }
+        let element = try JSONDecoder().decode(MultimodalElement.self,
+            from: Data(#"{"type":"custom","rendererId":"test.snapshot","extra":true}"#.utf8))
+        XCTAssertTrue(element.hasCompleteRawElement, "Custom JSON is retained when it can be copied safely")
+        let numeric = try JSONDecoder().decode(MultimodalElement.self,
+            from: Data(#"{"type":"custom","rendererId":"test.snapshot","id":42}"#.utf8))
+        XCTAssertNil(numeric.id)
+        XCTAssertNil(numeric.entityInfo)
+    }
+
+    func test_multimodalElement_unregisteredCustomIsOpaqueAndPreservesRawJSON() throws {
+        let element = try CardJSONValue.decode(MultimodalElement.self,
+            from: Data(#"{"id":42,"type":"custom","rendererId":"test.unregistered","entity_info":{"productName":"Built-in"}}"#.utf8))
+        XCTAssertTrue(element.hasCompleteRawElement)
+        XCTAssertEqual(element.rawElement["rendererId"] as? String, "test.unregistered")
+        XCTAssertEqual((element.rawElement["entity_info"] as? [String: Any])?["productName"] as? String, "Built-in")
+        XCTAssertNil(element.entityInfo)
+        XCTAssertEqual(element.nativeElementId, "42")
+    }
+
+    func test_conversationResponse_nativeCardOnly_stillRequiresStringMessage() throws {
+        let elements = #""multimodalElements":{"elements":[{"type":"custom","rendererId":"test.required"}]}"#
+        for message in ["", #""message":null,"#, #""message":42,"#] {
+            let json = "{\(message)\(elements)}"
+            XCTAssertThrowsError(try CardJSONValue.decode(ConversationResponse.self, from: Data(json.utf8)))
+        }
+        let emptyMessage = "{ \"message\":\"\", \(elements) }"
+        let response = try CardJSONValue.decode(ConversationResponse.self, from: Data(emptyMessage.utf8))
+        XCTAssertEqual(response.message, "")
+        XCTAssertTrue(response.multimodalElements?.elements.first?.hasCompleteRawElement == true)
     }
 }

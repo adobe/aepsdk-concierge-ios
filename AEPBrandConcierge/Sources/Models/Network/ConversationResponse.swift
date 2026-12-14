@@ -25,6 +25,18 @@ public struct ConversationResponse: Codable {
     /// text-turn responses (which omit this key) decode unchanged. Internal: the voice wire format
     /// belongs to the service and is not part of the public API.
     let voice: VoicePayload?
+
+    #if DEBUG
+    var debugLogDescription: String? {
+        if multimodalElements?.elements.contains(where: \.hasCompleteRawElement) == true {
+            return "[native card payload omitted]"
+        }
+        guard let data = try? JSONEncoder().encode(self), let json = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return json.prettyPrintedJSON()
+    }
+    #endif
 }
 
 /// Feedback metadata returned with an agent response.
@@ -109,15 +121,39 @@ enum MultimodalElementType: Equatable {
 public struct MultimodalElement: Codable {
     public let id: String?
     public let type: String?
+    public let rendererId: String?
     public let width: Int?
     public let height: Int?
     public let thumbnailWidth: Int?
     public let thumbnailHeight: Int?
     public let entityInfo: EntityInfo?
+    /// The complete original JSON object for in-budget custom elements, retained so renderer-owned fields survive encoding.
+    private let rawJSON: [String: CardJSONValue]?
+
+    var hasCompleteRawElement: Bool { rawJSON != nil }
+
+    /// A new Foundation copy of the captured custom JSON object, or empty when no raw object was captured.
+    /// Builds the copy on each access.
+    var rawElement: [String: Any] { rawJSON?.mapValues(\.foundationValue) ?? [:] }
+
+    /// Native occurrence identity follows Android's nonempty scalar ID, otherwise array position.
+    var nativeElementId: String? {
+        let value: String?
+        switch rawJSON?["id"] {
+        case .string(let id): value = id
+        case .integer(let id): value = String(id)
+        case .unsignedInteger(let id): value = String(id)
+        case .number(let id): value = NSDecimalNumber(decimal: id).stringValue
+        case .boolean(let id): value = id ? "true" : "false"
+        default: value = id
+        }
+        return value.flatMap { $0.isEmpty ? nil : $0 }
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
         case type
+        case rendererId
         case width
         case height
         case thumbnail_width
@@ -125,21 +161,42 @@ public struct MultimodalElement: Codable {
         case entity_info
     }
 
-    public init(id: String? = nil, type: String? = nil, width: Int? = nil, height: Int? = nil, thumbnailWidth: Int? = nil, thumbnailHeight: Int? = nil, entityInfo: EntityInfo? = nil) {
+    public init(id: String? = nil, type: String? = nil, rendererId: String? = nil, width: Int? = nil,
+                height: Int? = nil, thumbnailWidth: Int? = nil, thumbnailHeight: Int? = nil,
+                entityInfo: EntityInfo? = nil) {
         self.id = id
         self.type = type
+        self.rendererId = rendererId
         self.width = width
         self.height = height
         self.thumbnailWidth = thumbnailWidth
         self.thumbnailHeight = thumbnailHeight
-        self.entityInfo = entityInfo
+        self.entityInfo = type == "custom" ? nil : entityInfo
+        self.rawJSON = nil
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
+        let rawType = try? container.decode(String.self, forKey: .type)
+        let rawRendererId = try? container.decode(String.self, forKey: .rendererId)
+        if rawType == "custom" {
+            // Custom data is renderer-owned, even when no renderer is currently registered.
+            rawJSON = try? CardJSONValue.decodeObject(from: decoder)
+            id = try? container.decode(String.self, forKey: .id)
+            type = rawType
+            rendererId = rawRendererId
+            width = try? container.decode(Int.self, forKey: .width)
+            height = try? container.decode(Int.self, forKey: .height)
+            thumbnailWidth = try? container.decode(Int.self, forKey: .thumbnail_width)
+            thumbnailHeight = try? container.decode(Int.self, forKey: .thumbnail_height)
+            entityInfo = nil
+            return
+        }
+        rawJSON = nil
         id = try container.decodeIfPresent(String.self, forKey: .id)
         type = try container.decodeIfPresent(String.self, forKey: .type)
+        rendererId = rawRendererId
         width = try container.decodeIfPresent(Int.self, forKey: .width)
         height = try container.decodeIfPresent(Int.self, forKey: .height)
         thumbnailWidth = try container.decodeIfPresent(Int.self, forKey: .thumbnail_width)
@@ -148,10 +205,16 @@ public struct MultimodalElement: Codable {
     }
 
     public func encode(to encoder: Encoder) throws {
+        if let rawJSON {
+            var container = encoder.singleValueContainer()
+            try container.encode(rawJSON)
+            return
+        }
         var container = encoder.container(keyedBy: CodingKeys.self)
 
         try container.encodeIfPresent(id, forKey: .id)
         try container.encodeIfPresent(type, forKey: .type)
+        try container.encodeIfPresent(rendererId, forKey: .rendererId)
         try container.encodeIfPresent(width, forKey: .width)
         try container.encodeIfPresent(height, forKey: .height)
         try container.encodeIfPresent(thumbnailWidth, forKey: .thumbnail_width)
@@ -252,4 +315,54 @@ public struct ActionButton: Codable {
     /// Optional — a text-only action (no destination) is valid; callers that require a
     /// destination (e.g. the product card's CTA button) check this themselves.
     public let url: String?
+    /// Optional conversation summary (`entity_info.primary.summary`). Never displayed; a standalone
+    /// CTA button appends it to `url` as a `summary` query parameter when tapped (see
+    /// `CtaSummaryURLBuilder`). Ignored by product card actions. Always trimmed and non-empty when set.
+    let summary: String?
+
+    init(text: String, url: String?, summary: String? = nil) {
+        self.text = text
+        self.url = url
+        self.summary = ActionButton.normalizedSummary(summary)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case text
+        case url
+        case summary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = try container.decode(String.self, forKey: .text)
+        url = try container.decodeIfPresent(String.self, forKey: .url)
+        // `summary` is optional metadata: a non-string value (number, bool, object, array) is
+        // ignored rather than failing the whole action.
+        summary = ActionButton.normalizedSummary((try? container.decodeIfPresent(String.self, forKey: .summary)) ?? nil)
+    }
+
+    // `summary` is not encoded so it never shows up in debug logs of the encoded response.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(text, forKey: .text)
+        try container.encodeIfPresent(url, forKey: .url)
+    }
+
+    private static func normalizedSummary(_ summary: String?) -> String? {
+        guard let trimmed = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
+extension ActionButton: CustomStringConvertible, CustomReflectable {
+    // Hides the summary text, which may contain personal data, from printing and debug dumps.
+    public var description: String {
+        "ActionButton(text: \(text), url: \(url ?? "nil"), hasSummary: \(summary != nil))"
+    }
+
+    public var customMirror: Mirror {
+        Mirror(self, children: ["text": text, "url": url as Any, "hasSummary": summary != nil])
+    }
 }

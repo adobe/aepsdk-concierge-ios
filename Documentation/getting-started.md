@@ -2,6 +2,8 @@
 
 ### [CocoaPods](https://guides.cocoapods.org/using/using-cocoapods.html)
 
+[CocoaPods trunk is read-only](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). Existing published versions remain installable, but new AEPBrandConcierge releases are available through Swift Package Manager, not the public CocoaPods registry.
+
 ```ruby
 # Podfile
 use_frameworks!
@@ -182,6 +184,7 @@ The transport, and therefore LiveKit, owns the audio session and the audio proce
 
 - **The authentication token isn't used by the voice agent yet.** If you register `Concierge.setAuthTokenProvider`, Brand Concierge sends the token when it starts a voice conversation, waiting for it as for a typed message (up to the provider's timeout), but the voice agent doesn't receive it yet and works without it. Typed and dictated messages in the same chat use it as before.
 - **XDM context is captured once.** A voice conversation uses the context from `Concierge.updateXDMContext(_:)` as it was when the conversation started. Updates made during the conversation apply from the next voice conversation or typed message. See [XDM context](Implementation/implementation-guide.md#xdm-context).
+- **Native cards.** Voice replies show product cards, CTA buttons, sources and prompt suggestions, but not custom elements rendered with `Concierge.registerCardRenderer(rendererId:_:)`. See [Native card renderers](Implementation/implementation-guide.md#native-card-renderers).
 - **Language.** The app doesn't send a locale with voice; the agent speaks the language set for your Brand Concierge.
 - **Voice UI text is English** and not configurable: the voice button's accessibility labels ("Start voice conversation", "Stop voice conversation") and the microphone permission message.
 - **Network.** Voice uses WebRTC (UDP, with TCP and TLS fallback) in addition to the HTTPS chat requests. Networks that block it, such as some corporate or venue Wi-Fi, can prevent voice from connecting while text chat works. Test on the networks your users use.
