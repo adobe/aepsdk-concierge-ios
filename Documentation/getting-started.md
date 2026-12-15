@@ -2,6 +2,8 @@
 
 ### [CocoaPods](https://guides.cocoapods.org/using/using-cocoapods.html)
 
+[CocoaPods trunk is read-only](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). Existing published versions remain installable, but new AEPBrandConcierge releases are available through Swift Package Manager, not the public CocoaPods registry.
+
 ```ruby
 # Podfile
 use_frameworks!

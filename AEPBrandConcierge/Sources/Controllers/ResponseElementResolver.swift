@@ -152,6 +152,11 @@ enum ResponseElementResolver {
             }
             if element.elementType == .ctaButton {
                 if let action = element.entityInfo?.primary {
+                    guard !action.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          action.url?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+                        Log.warning(label: LOG_TAG, "Skipping ctaButton element '\(element.id ?? "unknown")': blank entity_info.primary text or url.")
+                        continue
+                    }
                     targets.append(.cta(action))
                 } else {
                     Log.warning(label: LOG_TAG, "Skipping ctaButton element '\(element.id ?? "unknown")': missing entity_info.primary.")
