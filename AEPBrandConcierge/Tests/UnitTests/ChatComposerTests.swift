@@ -16,6 +16,23 @@ import XCTest
 
 final class ChatComposerTests: XCTestCase {
 
+    func test_disclaimerAlignment_defaultsToCenter() {
+        let alignment = ComposerDisclaimer.resolvedAlignment(nil)
+
+        XCTAssertEqual(alignment.text, .center)
+        XCTAssertEqual(alignment.frame, .center)
+    }
+
+    func test_disclaimerAlignment_usesConfiguredLeadingAndTrailingValues() {
+        let leading = ComposerDisclaimer.resolvedAlignment(.leading)
+        let trailing = ComposerDisclaimer.resolvedAlignment(.trailing)
+
+        XCTAssertEqual(leading.text, .leading)
+        XCTAssertEqual(leading.frame, .leading)
+        XCTAssertEqual(trailing.text, .trailing)
+        XCTAssertEqual(trailing.frame, .trailing)
+    }
+
     // MARK: - focusOutlineStyle
 
     func test_focusOutlineStyle_gradientBorder_keepsGradientWhileFocused() {
