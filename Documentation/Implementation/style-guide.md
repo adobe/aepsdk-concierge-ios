@@ -285,6 +285,7 @@ Feature toggles and interaction configuration.
 | `behavior.chat.messageAlignment` | string | `"left"` | Message alignment. Accepts `"left"` / `"leading"` / `"start"`, `"center"` / `"justify"`, `"right"` / `"trailing"` / `"end"` (case-insensitive). Unknown values fall back to `"left"`. |
 | `behavior.chat.messageWidth` | string | `"100%"` | Max message width (e.g., `"100%"`, `"768px"`) |
 | `behavior.chat.userMessageBubbleStyle` | string | `"default"` | User message bubble shape: `"balloon"` for speech-bubble style (squared-off bottom-right corner); any other value uses fully rounded corners |
+| `behavior.chat.enableAutoScroll` | boolean | `false` | When `true`, anchors the first row of each new turn near the top once. Omit or set to `false` for legacy transcript scrolling. |
 
 ### Product Card
 
@@ -390,7 +391,8 @@ theme decoding. The Demo theme includes sample copy for local testing, not produ
     "chat": {
       "messageAlignment": "left",
       "messageWidth": "100%",
-      "userMessageBubbleStyle": "default"
+      "userMessageBubbleStyle": "default",
+      "enableAutoScroll": false
     },
     "productCard": {
       "cardStyle": "productDetail",
@@ -1000,7 +1002,8 @@ This example opts into agent-only padding with `--agent-message-padding`. Omit t
     "chat": {
       "messageAlignment": "left",
       "messageWidth": "100%",
-      "userMessageBubbleStyle": "default"
+      "userMessageBubbleStyle": "default",
+      "enableAutoScroll": false
     },
     "productCard": {
       "cardStyle": "productDetail",
@@ -1310,6 +1313,7 @@ This section documents which properties are fully implemented, partially impleme
 | `behavior.chat.messageAlignment` | ✅ | Controls message horizontal alignment |
 | `behavior.chat.messageWidth` | ✅ | Controls max message width |
 | `behavior.chat.userMessageBubbleStyle` | ✅ | Controls user bubble shape (`"balloon"` = speech bubble with squared-off bottom-right; default = fully rounded) |
+| `behavior.chat.enableAutoScroll` | ✅ | Selects once-per-turn anchoring in `MessageListView`; defaults to legacy scrolling |
 | `behavior.privacyNotice.title` | ✅ | PrivacyNoticeView heading above the first user query |
 | `behavior.privacyNotice.text` | ✅ | PrivacyNoticeView body; blank text hides the notice |
 | `behavior.privacyNotice.links` | ✅ | LinkedTextFormatter renders links in PrivacyNoticeView; taps route through ConciergeLinkHandler |
