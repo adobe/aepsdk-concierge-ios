@@ -68,6 +68,8 @@ Then add the products to the target's dependencies:
 
 ### CocoaPods
 
+[CocoaPods trunk is read-only](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). These instructions apply to previously published versions; use Swift Package Manager for new AEPBrandConcierge releases.
+
 Add the following to the app's `Podfile`:
 
 ```ruby
@@ -189,6 +191,12 @@ Sending resumes, with a new `sessionId`, once Edge Identity reports reset comple
 After reset, if a conversation was in progress, Concierge dispatches a **Brand Concierge Conversation Ended** event (`com.adobe.eventType.concierge` / `com.adobe.eventSource.notification`, `conciergeEventType: concierge:conversation:ended`) for Event Hub/Assurance diagnostics. It includes `reason: identity_reset`, `epochTime` (Unix ms), `hadActiveTurn`, and the previous `sessionId`/`conversationId` when available. It contains no transcript, XDM, identity or token data, and is not sent to Edge.
 
 ## XDM context
+
+Chat, data handoff and feedback requests add ISO-8601 millisecond `timestamp` (UTC) and
+`placeContext.localTime` (device timezone) from one instant per request, plus numeric
+`placeContext.localTimezoneOffset` using the XDM convention (minutes west of UTC; UTC+05:30 is -330).
+These generated fields are SDK-owned and override matching caller values; other `placeContext`
+fields are preserved.
 
 Use `Concierge.updateXDMContext(_:)` to hold app-provided XDM data. The SDK sends it with every
 later chat message (typed, dictated, or a tapped prompt suggestion) and every data handoff. Feedback
@@ -695,6 +703,31 @@ Concierge.present(
 ```
 
 When `handleLink` returns `true`, the SDK does not open the WebView overlay or perform any further link routing. When it returns `false` or is not provided, the SDK uses the default flow (deep link check -> universal link check -> WebView overlay).
+
+### CTA summary
+
+A standalone CTA button (`entity_info.primary`) carries `text` (the label), `url` (the destination), and an optional `summary` (for example, a conversation summary for a support handoff). The summary is never displayed. When the user taps the button, the SDK appends it to the destination URL as a percent-encoded `summary` query parameter:
+
+```json
+"primary": {
+  "text": "Chat now",
+  "url": "https://www.example.com/support",
+  "summary": "The customer asked about a refund for order 12345."
+}
+```
+
+opens `https://www.example.com/support?summary=The%20customer%20asked%20about%20a%20refund%20for%20order%2012345.`
+
+- The summary is trimmed and appended only when it is a non-blank string.
+- Only `http` and `https` URLs are modified; any other URL (for example `tel:` or `myapp://`) opens unchanged. The summary is added to any existing query and placed before any `#fragment`.
+- If adding the summary would make the URL longer than 2,048 characters (measured after percent-encoding), the summary is left out and the original URL opens unchanged. The summary is never cut.
+- If the URL already has a `summary` query parameter (matched case-insensitively, including percent-encoded names), the existing value is kept and the URL opens unchanged.
+- CTA buttons whose `text` or `url` is missing or blank are not shown.
+- CTA buttons without a summary, and product card actions, open exactly the URL the backend sent, as before.
+- Your `handleLink` callback receives the URL **with** the summary appended.
+- The `CTA Button Clicked` and `Link Clicked` tracking events report the original URL, without the summary.
+
+> **Privacy:** Query parameters can appear in browser history, server logs, and referrer headers. Keep sensitive personal data out of summaries, and only use them with brand-owned destination pages.
 
 ### In-app WebView overlay link handling
 

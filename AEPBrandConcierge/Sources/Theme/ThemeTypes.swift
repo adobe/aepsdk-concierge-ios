@@ -208,6 +208,11 @@ public enum ConciergeTextAlignment: String, Codable {
     ///  - `"right"` / `"trailing"` / `"end"`  -> `.trailing`
     /// Unknown values fall back to `.leading` and log a warning.
     public static func parse(_ value: String) -> ConciergeTextAlignment {
+        parse(value, default: .leading)
+    }
+
+    /// Parses a text-align string with a caller-provided fallback for unknown values.
+    public static func parse(_ value: String, default fallback: ConciergeTextAlignment) -> ConciergeTextAlignment {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch trimmed {
         case "left", "leading", "start":
@@ -217,8 +222,8 @@ public enum ConciergeTextAlignment: String, Codable {
         case "center", "justify":
             return .center
         default:
-            Log.warning(label: ConciergeConstants.LOG_TAG, "Unknown text alignment '\(trimmed)', defaulting to leading.")
-            return .leading
+            Log.warning(label: ConciergeConstants.LOG_TAG, "Unknown text alignment '\(trimmed)', defaulting to \(fallback.rawValue).")
+            return fallback
         }
     }
 

@@ -889,6 +889,7 @@ Visual styling using CSS-like variable names. All properties in the `theme` obje
 |--------------|----------------|------|---------|-------------|
 | `--disclaimer-font-size` | `layout.disclaimerFontSize` | `CGFloat` | `12` | Disclaimer font size |
 | `--disclaimer-font-weight` | `layout.disclaimerFontWeight` | `FontWeight` | `regular` | Disclaimer font weight |
+| `--disclaimer-text-align` | `layout.disclaimerTextAlign` | `ConciergeTextAlignment?` | `nil` (`.center`) | Disclaimer text alignment. Accepts `"left"` / `"leading"` / `"start"`, `"center"` / `"justify"`, or `"right"` / `"trailing"` / `"end"` (case-insensitive). |
 
 ### Layout - Product Card
 
@@ -1130,6 +1131,7 @@ This example opts into agent-only padding with `--agent-message-padding`. Omit t
     "--disclaimer-color": "#4B4B4B",
     "--disclaimer-font-size": "12px",
     "--disclaimer-font-weight": "400",
+    "--disclaimer-text-align": "center",
     "--message-user-background": "#EBEEFF",
     "--message-user-text": "#292929",
     "--message-concierge-background": "#F5F5F5",
@@ -1520,6 +1522,7 @@ This section documents which properties are fully implemented, partially impleme
 | `--citations-desktop-button-font-size` | ✅ | Used in ChatMessageView |
 | `--disclaimer-font-size` | ✅ | Used in ComposerDisclaimer via components.disclaimer.fontSize |
 | `--disclaimer-font-weight` | ✅ | Used in ComposerDisclaimer via components.disclaimer.fontWeight |
+| `--disclaimer-text-align` | ✅ | Used in ComposerDisclaimer; defaults to center |
 | `--welcome-input-order` | ⚠️ | Mapped but welcome layout not customizable |
 | `--welcome-cards-order` | ⚠️ | Mapped but welcome layout not customizable |
 | `--header-title-font-size` | ✅ | Used in ChatTopBar for header title font size |

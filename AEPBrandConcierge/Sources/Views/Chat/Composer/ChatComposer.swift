@@ -89,7 +89,7 @@ struct ChatComposer: View {
             }
 
             ComposerDisclaimer(onLinkTap: onLinkTap)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 12)
         }
         .padding(.horizontal)
         .padding(.vertical, 10)
