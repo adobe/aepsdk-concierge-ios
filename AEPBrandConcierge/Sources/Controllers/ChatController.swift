@@ -56,6 +56,8 @@ final class ChatController: ObservableObject {
     }
 
     @Published private(set) var chatState: ChatState = .idle
+    @Published var userScrollTick: Int = 0
+    @Published var userMessageToScrollId: UUID?
     @Published var showPermissionDialog: Bool = false
     @Published var audioLevel: Float = 0
 
@@ -355,6 +357,8 @@ final class ChatController: ObservableObject {
         messages.append(newMessage)
 
         if isUser {
+            scrollToTop(messageId: newMessage.id)
+
             // Reads the store synchronously (no async work involved) so the same snapshot
             // `streamAgentResponse` sends over the wire moments later is what's visible in
             // Assurance on this event - the SDK's chat turns bypass the Event Hub entirely, so
@@ -402,14 +406,17 @@ final class ChatController: ObservableObject {
         }
 
         let turnId = UUID()
+        var anchorMessageId: UUID?
         if let localMessage, !localMessage.isEmpty {
             let message = Message(template: .basic(isUserMessage: false), messageBody: localMessage).inTurn(turnId)
             messages.append(message)
+            anchorMessageId = message.id
         }
 
         let kind = TurnKind.handoff(noResponse: handoffFirstChunkTimeout, ceiling: handoffTurnTimeout)
-        streamAgentResponse(for: routingHint, transcriptTurnId: turnId, extraXDMFields: xdmFields,
-                            kind: kind, completion: completion)
+        let turn = streamAgentResponse(for: routingHint, transcriptTurnId: turnId, extraXDMFields: xdmFields,
+                                       kind: kind, completion: completion)
+        scrollToTop(messageId: anchorMessageId ?? turn.placeholderId)
         return true
     }
 
@@ -548,8 +555,17 @@ final class ChatController: ObservableObject {
         latestLinkHints = []
         latestPromptSuggestions = []
         lastTurnSessionID = nil
+        userMessageToScrollId = nil
         showPermissionDialog = false
         audioLevel = 0
+    }
+
+    /// Publish the anchor before waking the legacy scroll observer.
+    private func scrollToTop(messageId: UUID) {
+        userMessageToScrollId = messageId
+        DispatchQueue.main.async {
+            self.userScrollTick &+= 1
+        }
     }
 
     // MARK: - Welcome Content

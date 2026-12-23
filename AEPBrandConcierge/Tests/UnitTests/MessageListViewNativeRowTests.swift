@@ -38,6 +38,20 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
         XCTAssertEqual(target?.anchorId, card.id)
     }
 
+    func testNativeRowsNeitherFillNorAnchorTheTurnInFlight() {
+        let user = Message(template: .basic(isUserMessage: true), messageBody: "Hi")
+        let placeholder = Message(template: .basic(isUserMessage: false), messageBody: "")
+        func fills(_ messages: [Message]) -> Bool {
+            MessageListView(messages: messages, chatState: .processing, isInputFocused: .constant(false),
+                            onSpeak: { _ in })
+                .shouldFillRemainingHeight(at: messages.count - 1)
+        }
+
+        XCTAssertTrue(fills([user, placeholder]), "Control: a placeholder below its query fills")
+        XCTAssertFalse(fills([user, Message(nativeCardId: "card")]), "A native card is never the in-flight bubble")
+        XCTAssertFalse(fills([Message(nativeCardId: "card"), placeholder]), "A native card is not a user query")
+    }
+
     func testWelcomeFilteringKeepsNativeRows() {
         let controller = ChatController(configuration: nil,
             chatService: MockChatService(configuration: ConciergeConfiguration()), speechCapturer: nil, speaker: nil)
@@ -81,7 +95,7 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
         var spoken: [String] = []
         var theme = ConciergeTheme()
         theme.behavior.promptSuggestions = ConciergePromptSuggestionsBehavior(showHeader: true)
-        let list = MessageListView(messages: messages, privacyNotice: privacyNotice,
+        let list = MessageListView(messages: messages, privacyNotice: privacyNotice, chatState: .processing,
                                    isInputFocused: .constant(false), onSpeak: { spoken.append($0) })
             .environment(\.conciergeTheme, theme)
             .environment(\.conciergeNativeCardStore, controller.nativeCards)
@@ -93,6 +107,14 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
     }
 
     func testLongTranscriptRendersOnlyNearbyCardsAndDoesNotRepeatSpeechOnScroll() throws {
+        try assertLazyTranscript(enableAutoScroll: false)
+    }
+
+    func testAutoScrollAlsoRendersOnlyNearbyNativeCardsAndDoesNotRepeatSpeech() throws {
+        try assertLazyTranscript(enableAutoScroll: true)
+    }
+
+    private func assertLazyTranscript(enableAutoScroll: Bool) throws {
         var renderCount = 0
         var renderedLastCard = false
         NativeCardRegistry.register(rendererId: "test.lazy.row") { element, _, _ in
@@ -108,14 +130,16 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
             #"{"type":"custom","rendererId":"test.lazy.row","id":"card-\#($0)"}"#
         }.joined(separator: ",")
         let elements = try CardJSONValue.decode([MultimodalElement].self, from: Data("[\(cardJSON)]".utf8))
-        controller.renderElementsForTesting(elements, turnId: UUID(), payload: streamPayload(state: "completed"))
+        let turnId = UUID()
+        controller.renderElementsForTesting(elements, turnId: turnId, payload: streamPayload(state: "completed"))
         XCTAssertEqual(controller.messages.count, 120)
 
         let reply = Message(template: .basic(isUserMessage: false),
-                            shouldSpeakMessage: false, messageBody: "Speak once")
+                            shouldSpeakMessage: false, messageBody: "Speak once").inTurn(turnId)
         controller.messages.insert(reply, at: 0)
         var spoken: [String] = []
-        let window = showInWindow(TranscriptHost(controller: controller, onSpeak: { spoken.append($0) }))
+        let window = showInWindow(TranscriptHost(controller: controller, enableAutoScroll: enableAutoScroll,
+                                                 onSpeak: { spoken.append($0) }))
         defer { window.isHidden = true }
 
         XCTAssertTrue(spoken.isEmpty)
@@ -139,14 +163,27 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         XCTAssertTrue(spoken.isEmpty, "A completed reply must not start speaking when revisited")
 
+        var reopenTheme = ConciergeTheme()
+        reopenTheme.behavior.chat.enableAutoScroll = enableAutoScroll
         let reopened = MessageListView(messages: controller.messages, scrollToLastOnAppear: true,
                                        isInputFocused: .constant(false), onSpeak: { _ in })
+            .environment(\.conciergeTheme, reopenTheme)
             .environment(\.conciergeNativeCardStore, controller.nativeCards)
         renderedLastCard = false
         window.rootViewController = UIHostingController(rootView: reopened)
         window.rootViewController?.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        XCTAssertTrue(renderedLastCard, "Reopened conversations should render their latest row")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        if enableAutoScroll {
+            // Enabled reopen anchors the turn's first row instead of jumping to the last row.
+            let reopenedScroll = try XCTUnwrap(findScrollView(in: window.rootViewController!.view))
+            // The anchored row's top meets the viewport top, just past the transcript's top padding.
+            let anchoredOffset = reopenTheme.layout.chatHistoryPaddingTopExpanded - reopenedScroll.adjustedContentInset.top
+            XCTAssertEqual(reopenedScroll.contentOffset.y, anchoredOffset, accuracy: 2,
+                           "Reopen anchors the turn's first row")
+            XCTAssertFalse(renderedLastCard, "Enabled reopen must not jump to the latest row")
+        } else {
+            XCTAssertTrue(renderedLastCard, "Reopened conversations should render their latest row")
+        }
     }
 
     /// `isStale` is reserved and currently always `false`, so renderers only ever receive `false`.
@@ -190,10 +227,14 @@ final class MessageListViewNativeRowTests: NativeCardTestCase {
 /// A transcript bound to its controller, the way `ChatView` hosts it.
 private struct TranscriptHost: View {
     @ObservedObject var controller: ChatController
+    var enableAutoScroll = false
     var onSpeak: (String) -> Void = { _ in }
 
     var body: some View {
-        MessageListView(messages: controller.messages, isInputFocused: .constant(false), onSpeak: onSpeak)
+        var theme = ConciergeTheme()
+        theme.behavior.chat.enableAutoScroll = enableAutoScroll
+        return MessageListView(messages: controller.messages, isInputFocused: .constant(false), onSpeak: onSpeak)
+            .environment(\.conciergeTheme, theme)
             .environment(\.conciergeNativeCardStore, controller.nativeCards)
     }
 }

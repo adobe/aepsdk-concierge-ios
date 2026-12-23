@@ -15,6 +15,11 @@ import SwiftUI
 /// Scrollable chat transcript that renders messages and triggers text-to-speech via `onSpeak` when appropriate.
 struct MessageListView: View {
     @Environment(\.conciergeTheme) private var theme
+    @State private var applicationState = ConciergeAppState.shared.state
+    @State private var navigation = TurnNavigation()
+    @State private var readyAnchor: UUID?
+    @State private var anchorPosition: AnchorPosition?
+    @State private var stackHeight: CGFloat = 0
 
     /// Base scroll content padding. Combined with `chatHistoryPadding` to produce the standard
     /// horizontal inset used by text bubbles, suggestion chips, and non-carousel agent elements.
@@ -42,26 +47,11 @@ struct MessageListView: View {
     var body: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
-                ScrollView {
-                    messageStack(geometry: geometry)
-                        .padding(.top, theme.layout.chatHistoryPaddingTopExpanded)
-                        .padding(.bottom, theme.layout.chatHistoryBottomPadding)
-                }
-                // Scroll user message to top when sent, allowing agent response to fill screen below
-                .onChange(of: userScrollTick) { _ in
-                    guard let messageId = userMessageToScrollId else { return }
-                    DispatchQueue.main.async {
-                        withAnimation {
-                            proxy.scrollTo(messageId, anchor: .top)
-                        }
-                    }
-                }
-                // When reopening a chat with prior messages, jump to the bottom so the user sees the latest exchange.
-                .onAppear {
-                    if scrollToLastOnAppear, let lastId = messages.last?.id {
-                        DispatchQueue.main.async {
-                            proxy.scrollTo(lastId, anchor: .top)
-                        }
+                Group {
+                    if theme.behavior.chat.enableAutoScroll {
+                        turnScrollView(geometry: geometry, proxy: proxy)
+                    } else {
+                        legacyScrollView(geometry: geometry, proxy: proxy)
                     }
                 }
                 .onTapGesture {
@@ -73,8 +63,80 @@ struct MessageListView: View {
         }
     }
 
+    private func legacyScrollView(geometry: GeometryProxy, proxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            messageStack(geometry: geometry)
+                .padding(.top, theme.layout.chatHistoryPaddingTopExpanded)
+                .padding(.bottom, theme.layout.chatHistoryBottomPadding)
+        }
+        .onChange(of: userScrollTick) { _ in
+            guard let messageId = userMessageToScrollId else { return }
+            DispatchQueue.main.async {
+                withAnimation {
+                    proxy.scrollTo(messageId, anchor: .top)
+                }
+            }
+        }
+        .onAppear {
+            if scrollToLastOnAppear, let lastId = messages.last?.id {
+                DispatchQueue.main.async {
+                    proxy.scrollTo(lastId, anchor: .top)
+                }
+            }
+        }
+    }
+
+    private func turnScrollView(geometry: GeometryProxy, proxy: ScrollViewProxy) -> some View {
+        let turn = Self.newestTurn(in: messages)
+        let viewport = geometry.size.height
+        let bottom = theme.layout.chatHistoryBottomPadding
+        // Reserve room before asking the lazy stack to find an offscreen anchor. Once its
+        // position is known, the stack's estimated extent is enough to size the shortfall.
+        let turnHeight = anchorPosition.flatMap { position in
+            position.id == turn?.id ? max(0, stackHeight - position.offset) : nil
+        }
+        // Only a pending turn or the turn this list anchored needs room below it; a rolled-back
+        // or user-dismissed turn falls back to the natural transcript extent.
+        let reserves = turn.map(navigation.reservesSpace(for:)) ?? false
+        let extra = !reserves ? 0 : Self.trailingSpace(
+            viewport: viewport, turnHeight: turnHeight ?? 0, bottomPadding: bottom
+        )
+        let pending = applicationState != .background && readyAnchor == turn?.anchorId ? readyAnchor : nil
+
+        return ScrollView {
+            messageStack(geometry: geometry, measuringTurn: turn)
+                .coordinateSpace(name: Self.turnStackSpace)
+                .background {
+                    GeometryReader { stack in
+                        Color.clear.preference(key: StackHeightKey.self, value: stack.size.height)
+                    }
+                }
+                .padding(.top, theme.layout.chatHistoryPaddingTopExpanded)
+                .padding(.bottom, bottom + extra)
+                .background {
+                    Color.clear.preference(key: ReadyAnchorKey.self, value: viewport > 0 ? turn?.anchorId : nil)
+                }
+        }
+        .onPreferenceChange(StackHeightKey.self) { stackHeight = $0 }
+        .onPreferenceChange(ReadyAnchorKey.self) { readyAnchor = $0 }
+        .onPreferenceChange(AnchorPositionKey.self) { if let position = $0 { anchorPosition = position } }
+        .onReceive(ConciergeAppState.shared.statePublisher) { applicationState = $0 }
+        .onChange(of: messages.isEmpty) { if $0 { navigation = TurnNavigation() } }
+        .task(id: pending) {
+            guard let pending, let turn, !Task.isCancelled,
+                  ConciergeAppState.shared.state != .background,
+                  navigation.consume(turn, older: messages.prefix(turn.startIndex), anchoring: true) else { return }
+            proxy.scrollTo(pending, anchor: .top)
+        }
+        .simultaneousGesture(DragGesture().onChanged { drag in
+            if let turn, abs(drag.translation.height) >= abs(drag.translation.width) {
+                _ = navigation.consume(turn, older: messages.prefix(turn.startIndex))
+            }
+        })
+    }
+
     @ViewBuilder
-    private func messageStack(geometry: GeometryProxy) -> some View {
+    private func messageStack(geometry: GeometryProxy, measuringTurn: TurnAnchor? = nil) -> some View {
         LazyVStack(spacing: 12) {
             ForEach(Array(transcriptRows.enumerated()), id: \.element.id) { index, row in
                 let message = row.message
@@ -98,9 +160,11 @@ struct MessageListView: View {
                             .padding(horizontalPadding(for: .basic(isUserMessage: true)))
                         messageView(message)
                     }
+                    .background { anchorMeasurement(for: row.id, turn: measuringTurn) }
                     .id(row.id)
                 } else {
                     messageView(message)
+                        .background { anchorMeasurement(for: row.id, turn: measuringTurn) }
                         .id(row.id)
                 }
             }
@@ -121,10 +185,87 @@ struct MessageListView: View {
             // that screenful, so only the remainder is reserved and the list doesn't over-scroll.
             // The gate collapses this the moment the turn settles, so a completed turn never
             // leaves a permanent gap below the last message.
-            if shouldFillRemainingHeight(at: messages.count - 1) {
+            if !theme.behavior.chat.enableAutoScroll && shouldFillRemainingHeight(at: messages.count - 1) {
                 Spacer(minLength: 0)
                     .frame(height: max(0, geometry.size.height - theme.layout.messageBlockerHeight))
             }
+        }
+    }
+
+    @ViewBuilder
+    private func anchorMeasurement(for rowId: UUID, turn: TurnAnchor?) -> some View {
+        if let turn, turn.anchorId == rowId {
+            GeometryReader { anchor in
+                Color.clear.preference(key: AnchorPositionKey.self, value: AnchorPosition(
+                    id: turn.id, offset: anchor.frame(in: .named(Self.turnStackSpace)).minY
+                ))
+            }
+        }
+    }
+
+    struct TurnAnchor: Equatable {
+        let id: UUID
+        let anchorId: UUID
+        let startIndex: Int
+    }
+
+    struct TurnNavigation {
+        private var handled: Set<UUID> = []
+        private(set) var anchoredTurnId: UUID?
+
+        func reservesSpace(for turn: TurnAnchor) -> Bool {
+            !handled.contains(turn.id) || anchoredTurnId == turn.id
+        }
+
+        mutating func consume(_ turn: TurnAnchor, older: ArraySlice<Message>, anchoring: Bool = false) -> Bool {
+            guard handled.insert(turn.id).inserted else { return false }
+            if anchoring { anchoredTurnId = turn.id }
+            // Removing a failed turn must not re-anchor older transcript rows.
+            handled.formUnion(older.map { $0.turnId ?? $0.id })
+            return true
+        }
+    }
+
+    static func newestTurn(in messages: [Message]) -> TurnAnchor? {
+        let turnId = messages.last?.turnId ?? messages.last(where: {
+            if case .template(.basic(isUserMessage: true)) = $0.content { return true }
+            return false
+        }).map { $0.turnId ?? $0.id }
+        guard let turnId,
+              let index = messages.firstIndex(where: { ($0.turnId ?? $0.id) == turnId }) else { return nil }
+        return TurnAnchor(id: turnId, anchorId: messages[index].id, startIndex: index)
+    }
+
+    static func trailingSpace(viewport: CGFloat, turnHeight: CGFloat?, bottomPadding: CGFloat) -> CGFloat {
+        guard let turnHeight else { return 0 }
+        return max(0, viewport - turnHeight - bottomPadding)
+    }
+
+    private static let turnStackSpace = "conciergeTurnStack"
+
+    private struct AnchorPosition: Equatable {
+        let id: UUID
+        let offset: CGFloat
+    }
+
+    private enum AnchorPositionKey: PreferenceKey {
+        static let defaultValue: AnchorPosition? = nil
+        static func reduce(value: inout AnchorPosition?, nextValue: () -> AnchorPosition?) {
+            if let position = nextValue() { value = position }
+        }
+    }
+
+    private enum ReadyAnchorKey: PreferenceKey {
+        static let defaultValue: UUID? = nil
+        static func reduce(value: inout UUID?, nextValue: () -> UUID?) {
+            if let anchor = nextValue() { value = anchor }
+        }
+    }
+
+    private enum StackHeightKey: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+            value = max(value, nextValue())
         }
     }
 

@@ -320,11 +320,14 @@ public struct ConciergeChatBehavior: Codable {
     public var messageAlignment: ConciergeTextAlignment
     public var messageWidth: CGFloat? // nil = no max width, value = max width in points
     public var userMessageBubbleStyle: UserMessageBubbleStyle
+    /// Opts in to once-per-turn transcript anchoring instead of legacy scrolling.
+    public var enableAutoScroll: Bool
 
     private enum CodingKeys: String, CodingKey {
         case messageAlignment
         case messageWidth
         case userMessageBubbleStyle
+        case enableAutoScroll
     }
 
     public init(
@@ -332,9 +335,25 @@ public struct ConciergeChatBehavior: Codable {
         messageWidth: CGFloat? = nil,
         userMessageBubbleStyle: UserMessageBubbleStyle = .default
     ) {
+        self.init(
+            messageAlignment: messageAlignment,
+            messageWidth: messageWidth,
+            userMessageBubbleStyle: userMessageBubbleStyle,
+            enableAutoScroll: false
+        )
+    }
+
+    // Separate overload keeps the original three-argument initializer ABI/source compatible.
+    public init(
+        messageAlignment: ConciergeTextAlignment = .leading,
+        messageWidth: CGFloat? = nil,
+        userMessageBubbleStyle: UserMessageBubbleStyle = .default,
+        enableAutoScroll: Bool
+    ) {
         self.messageAlignment = messageAlignment
         self.messageWidth = messageWidth
         self.userMessageBubbleStyle = userMessageBubbleStyle
+        self.enableAutoScroll = enableAutoScroll
     }
 
     public init(from decoder: Decoder) throws {
@@ -350,6 +369,7 @@ public struct ConciergeChatBehavior: Codable {
         }
 
         userMessageBubbleStyle = try container.decodeIfPresent(UserMessageBubbleStyle.self, forKey: .userMessageBubbleStyle) ?? .default
+        enableAutoScroll = try container.decodeIfPresent(Bool.self, forKey: .enableAutoScroll) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -360,6 +380,9 @@ public struct ConciergeChatBehavior: Codable {
         }
         if userMessageBubbleStyle != .default {
             try container.encode(userMessageBubbleStyle, forKey: .userMessageBubbleStyle)
+        }
+        if enableAutoScroll {
+            try container.encode(enableAutoScroll, forKey: .enableAutoScroll)
         }
     }
 }
